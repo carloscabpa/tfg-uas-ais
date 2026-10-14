@@ -1,31 +1,83 @@
-
 {
-  "latex-workshop.latex.tools": [
-    {
-      "name": "latexmk-xelatex",
-      "command": "latexmk",
-      "args": [
-        "-xelatex",
-        "-synctex=1",
-        "-interaction=nonstopmode",
-        "-file-line-error",
-        "-outdir=build",
-        "%DOC%"
-      ],
-      "cwd": "%DIR%"
-    }
-  ],
-  "latex-workshop.latex.recipes": [
-    {
-      "name": "Compilar TFG con XeLaTeX",
-      "tools": ["latexmk-xelatex"]
-    }
-  ],
-  "latex-workshop.latex.recipe.default": "Compilar TFG con XeLaTeX",
-  "latex-workshop.latex.build.enableMagicComments": false,
-  "latex-workshop.latex.autoBuild.run": "onSave",
-  "latex-workshop.latex.outDir": "%DIR%/build",
-  "latex-workshop.latex.search.rootFiles.include": [
-    "docs/latex/main.tex"
-  ]
+    // ==========================================
+    // FORMATEO DE CÓDIGO LATEX
+    // ==========================================
+
+    "latex-workshop.formatting.latex": "latexindent",
+    "latex-workshop.formatting.latexindent.path": "/opt/homebrew/bin/latexindent",
+    "latex-workshop.formatting.latexindent.args": [
+        "-c",
+        "%AUXDIR%/",
+        "%TMPFILE%",
+        "-y=defaultIndent: '%INDENT%'"
+    ],
+    "[latex]": {
+        "editor.defaultFormatter": "James-Yu.latex-workshop",
+        "editor.formatOnSave": true,
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.wordWrap": "wordWrapColumn",
+        "editor.wordWrapColumn": 80
+    },
+
+    // ==========================================
+    // COMPILACIÓN CON XELATEX
+    // ==========================================
+
+    "latex-workshop.latex.tools": [
+        {
+            "name": "latexmk-xelatex",
+            "command": "latexmk",
+            "args": [
+              "-xelatex",
+              "-synctex=1",
+              "-interaction=nonstopmode",
+              "-file-line-error",
+              "-auxdir=%AUXDIR%",
+              "-outdir=%OUTDIR%",
+              "-emulate-aux-dir",
+              "%DOC%"
+            ],
+            "cwd": "%DIR%"
+        }
+    ],
+
+    "latex-workshop.latex.recipes": [
+        {
+            "name": "Compilar TFG con XeLaTeX",
+            "tools": [
+                "latexmk-xelatex"
+            ]
+        }
+    ],
+
+    "latex-workshop.latex.recipe.default": "first",
+    "latex-workshop.latex.build.enableMagicComments": false,
+    "latex-workshop.latex.autoBuild.run": "onSave",
+
+    // ==========================================
+    // DIRECTORIO DE COMPILACIÓN
+    // ==========================================
+
+    "latex-workshop.latex.outDir": "%DIR%/build/pdf",
+    "latex-workshop.latex.auxDir": "%DIR%/build/aux",
+
+    // ==========================================
+    // ARCHIVO PRINCIPAL DEL TFG
+    // ==========================================
+
+    "latex-workshop.latex.search.rootFiles.include": [
+        "docs/latex/main.tex"
+    ],
+
+    // ==========================================
+    // CORRECCIÓN ORTOGRÁFICA Y GRAMATICAL
+    // ==========================================
+
+    "ltex.enabled": [
+        "latex",
+        "bibtex"
+    ],
+    "ltex.language": "es-ES",
+    "ltex.checkFrequency": "edit"
 }
