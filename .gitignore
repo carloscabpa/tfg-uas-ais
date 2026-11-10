@@ -81,6 +81,7 @@ venv/
 # ==========================================
 # Claude
 # ==========================================
+
 .claude/settings.local.json
 # Claude (no versionado por ahora)
 CLAUDE.md
@@ -89,6 +90,7 @@ CLAUDE.md
 # ==========================================
 # Documentos UNIR (no publicables)
 # ==========================================
+
 docs/oficial_unir
 
 
@@ -100,3 +102,9 @@ data/
 models/
 runs/
 *.pt
+
+# ==========================================
+# Streamlit
+# ==========================================
+
+.streamlit/secrets.toml

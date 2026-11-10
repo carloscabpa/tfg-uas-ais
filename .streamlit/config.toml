@@ -1,0 +1,5 @@
+# Configuración de Streamlit para este proyecto (se lee al lanzar la app desde la raíz del repo).
+
+[browser]
+# No enviar estadísticas de uso a Streamlit.
+gatherUsageStats = false
