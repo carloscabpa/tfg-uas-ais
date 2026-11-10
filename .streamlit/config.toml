@@ -3,3 +3,7 @@
 [browser]
 # No enviar estadísticas de uso a Streamlit.
 gatherUsageStats = false
+
+[server]
+# Solo accesible desde este ordenador (comentar si se quiere abrir a internet).
+address = "localhost"
