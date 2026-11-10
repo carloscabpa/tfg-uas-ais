@@ -5,5 +5,5 @@
 gatherUsageStats = false
 
 [server]
-# Solo accesible desde este ordenador (comentar si se quiere abrir a internet).
+# Solo accesible desde este ordenador (si se comenta, queda accesible desde la red local).
 address = "localhost"
