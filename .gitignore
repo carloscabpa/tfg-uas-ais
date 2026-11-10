@@ -64,6 +64,9 @@ __pycache__/
 .venv/
 venv/
 .env
+.pytest_cache/
+*.egg-info/
+.ipynb_checkpoints/
 
 # ==========================================
 # Archivos temporales
@@ -74,3 +77,26 @@ venv/
 *.swp
 *.swo
 *~
+
+# ==========================================
+# Claude
+# ==========================================
+.claude/settings.local.json
+# Claude (no versionado por ahora)
+CLAUDE.md
+.claude/
+
+# ==========================================
+# Documentos UNIR (no publicables)
+# ==========================================
+docs/oficial_unir
+
+
+# ==========================================
+# Datos, modelos y resultados
+# ==========================================
+
+data/
+models/
+runs/
+*.pt
