@@ -5,7 +5,9 @@ description = "Sistema de vigilancia portuaria mediante UAS y AIS"
 readme = "README.md"
 authors = [{ name = "Carlos A. Cabrera Padrón" }]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "ultralytics>=8.4.208",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
