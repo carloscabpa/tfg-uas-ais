@@ -27,6 +27,9 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
+from tfg_uas_ais.datamodel import AISMessage
+from tfg_uas_ais.kinematics import velocity_components, wrap_cog_deg
+
 # Prefijo MID de España en los MMSI (Maritime Identification Digits).
 MMSI_PREFIX = 224_000_000
 # Cantidad de MMSI distintos disponibles con ese prefijo (6 cifras libres).
@@ -179,18 +182,6 @@ def footprint_from_config(config: ScenarioConfig) -> Footprint:
     return Footprint(width_m=config.footprint_width_m, height_m=config.footprint_height_m)
 
 
-def velocity_components(sog_mps: float, cog_deg: float) -> tuple[float, float]:
-    """Descompone velocidad y rumbo náutico en componentes (vx este, vy norte), en m/s.
-
-    El rumbo náutico se mide desde el norte en sentido horario, al revés que el
-    ángulo matemático (desde el este, antihorario). Por eso el seno va con el
-    eje este y el coseno con el norte: con cog = 0° el barco va al norte
-    (vx = 0, vy = sog) y con cog = 90° va al este (vx = sog, vy ≈ 0).
-    """
-    cog_rad = math.radians(cog_deg)
-    return sog_mps * math.sin(cog_rad), sog_mps * math.cos(cog_rad)
-
-
 def generate_vessels(config: ScenarioConfig, rng: np.random.Generator) -> tuple[Vessel, ...]:
     """Genera los barcos del escenario con su estado real.
 
@@ -240,3 +231,62 @@ def generate_vessels(config: ScenarioConfig, rng: np.random.Generator) -> tuple[
             ais_class=clase_por_barco.get(i),  # None si no lleva AIS
         ))
     return tuple(barcos)
+
+
+def generate_ais_messages(
+    vessels: tuple[Vessel, ...], config: ScenarioConfig, rng: np.random.Generator
+) -> tuple[AISMessage, ...]:
+    """Genera el último mensaje AIS recibido de cada barco con AIS.
+
+    El mensaje se construye "hacia atrás" desde el estado real en ``t_image_utc``:
+
+    1. Edad uniforme en [0, intervalo de emisión de su clase].
+    2. Instante del mensaje = t − edad.
+    3. Posición = posición real − velocidad × edad (movimiento rectilíneo y
+       uniforme) + ruido gaussiano del GPS (``sigma_gps_m`` por eje).
+    4. sog y cog enviados = reales + ruido gaussiano (``sigma_sog_mps``,
+       ``sigma_cog_deg``). Sin ese ruido, extrapolar el mensaje recuperaría la
+       posición real exactamente y la edad no influiría en el resultado.
+       El cog ruidoso se lleva a [0, 360) y el sog ruidoso se recorta a >= 0;
+       a velocidades muy bajas, ese recorte sesga ligeramente el sog al alza.
+
+    La edad que se usa en la posición es la que queda guardada en el instante
+    (``datetime`` redondea a microsegundos), para que posición e instante sean
+    coherentes entre sí. La verdad (``Vessel``) no se modifica. La eslora se
+    deja en None de momento. Los mensajes se devuelven ordenados por mmsi.
+    """
+    t = config.t_image_utc
+    intervalos = {"A": config.report_interval_a_s, "B": config.report_interval_b_s}
+
+    mensajes = []
+    for barco in vessels:  # en orden de vessel_id
+        if not barco.has_ais:
+            continue
+
+        # 1-2. Edad e instante del mensaje.
+        edad_sorteada = rng.uniform(0.0, intervalos[barco.ais_class])
+        instante = t - timedelta(seconds=float(edad_sorteada))
+        edad = (t - instante).total_seconds()  # edad tras redondear a µs
+
+        # 3. Posición en el instante del mensaje, más ruido del GPS.
+        vx, vy = velocity_components(barco.sog_mps, barco.cog_deg)
+        ruido_x, ruido_y = rng.normal(0.0, config.sigma_gps_m, size=2)
+        x = barco.x_m - vx * edad + float(ruido_x)
+        y = barco.y_m - vy * edad + float(ruido_y)
+
+        # 4. Velocidad y rumbo enviados, con ruido.
+        sog = max(0.0, barco.sog_mps + float(rng.normal(0.0, config.sigma_sog_mps)))
+        cog = wrap_cog_deg(barco.cog_deg + float(rng.normal(0.0, config.sigma_cog_deg)))
+
+        mensajes.append(AISMessage(
+            mmsi=barco.mmsi,
+            timestamp_utc=instante,
+            x_m=x,
+            y_m=y,
+            sog_mps=sog,
+            cog_deg=cog,
+            ais_class=barco.ais_class,
+            length_m=None,
+        ))
+
+    return tuple(sorted(mensajes, key=lambda m: m.mmsi))

@@ -1,7 +1,7 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Tests del generador de escenarios: configuración, barcos y huella."""
+"""Tests del generador de escenarios: configuración, barcos, huella y mensajes AIS."""
 
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
@@ -9,13 +9,14 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
+from tfg_uas_ais.kinematics import velocity_components
 from tfg_uas_ais.scenarios.generator import (
     Footprint,
     ScenarioConfig,
     Vessel,
     footprint_from_config,
+    generate_ais_messages,
     generate_vessels,
-    velocity_components,
 )
 
 NAN = float("nan")
@@ -26,6 +27,17 @@ CONFIG = ScenarioConfig()  # configuración por defecto
 def barcos(config=CONFIG, semilla=42):
     """Genera los barcos de una configuración con un Generator nuevo de esa semilla."""
     return generate_vessels(config, np.random.default_rng(semilla))
+
+
+def barcos_y_mensajes(config=CONFIG, semilla=42):
+    """Genera barcos y mensajes AIS con un mismo Generator, en ese orden."""
+    rng = np.random.default_rng(semilla)
+    vessels = generate_vessels(config, rng)
+    return vessels, generate_ais_messages(vessels, config, rng)
+
+
+# Configuración sin ningún ruido AIS, para comprobar las fórmulas exactas.
+SIN_RUIDO = replace(CONFIG, sigma_gps_m=0.0, sigma_sog_mps=0.0, sigma_cog_deg=0.0)
 
 
 # --- Configuración ---------------------------------------------------------------
@@ -112,36 +124,6 @@ def test_vessel_incoherente(has_ais, mmsi, ais_class):
     with pytest.raises(ValueError, match="vessel_id"):
         Vessel(vessel_id=0, x_m=0.0, y_m=0.0, sog_mps=1.0, cog_deg=0.0,
                has_ais=has_ais, mmsi=mmsi, ais_class=ais_class)
-
-
-# --- Velocidad -------------------------------------------------------------------
-
-
-def test_velocidad_rumbo_norte():
-    """Con cog = 0° el barco se mueve solo hacia el norte."""
-    vx, vy = velocity_components(5.0, 0.0)
-    assert vx == pytest.approx(0.0, abs=1e-12)
-    assert vy == pytest.approx(5.0)
-
-
-def test_velocidad_rumbo_este():
-    """Con cog = 90° el barco se mueve solo hacia el este."""
-    vx, vy = velocity_components(5.0, 90.0)
-    assert vx == pytest.approx(5.0)
-    assert vy == pytest.approx(0.0, abs=1e-12)
-
-
-@pytest.mark.parametrize("cog, signo_vx, signo_vy", [
-    (180.0, 0, -1),  # sur
-    (270.0, -1, 0),  # oeste
-    (45.0, 1, 1),    # nordeste
-])
-def test_velocidad_otros_rumbos(cog, signo_vx, signo_vy):
-    """Los demás rumbos dan componentes con el signo esperado y módulo = sog."""
-    vx, vy = velocity_components(2.0, cog)
-    assert np.sign(round(vx, 9)) == signo_vx
-    assert np.sign(round(vy, 9)) == signo_vy
-    assert np.hypot(vx, vy) == pytest.approx(2.0)
 
 
 # --- Generación de barcos --------------------------------------------------------
@@ -235,3 +217,118 @@ def test_cambiar_huella_cambia_barcos_dentro(campo):
     grande = dentro(CONFIG)
     pequena = dentro(replace(CONFIG, **{campo: getattr(CONFIG, campo) / 2}))
     assert pequena < grande  # subconjunto estricto: algunos barcos han salido
+
+
+# --- Mensajes AIS ------------------------------------------------------------------
+
+
+def test_un_mensaje_por_barco_con_ais():
+    """Hay un mensaje por cada barco con AIS y ninguno de los barcos sin AIS."""
+    vessels, mensajes = barcos_y_mensajes()
+    mmsi_con_ais = {b.mmsi for b in vessels if b.has_ais}
+    assert len(mensajes) == len(mmsi_con_ais)
+    assert {m.mmsi for m in mensajes} == mmsi_con_ais
+
+
+def test_sin_ais_sin_mensajes():
+    """Si ningún barco lleva AIS, no se genera ningún mensaje."""
+    _, mensajes = barcos_y_mensajes(replace(CONFIG, frac_without_ais=1.0))
+    assert mensajes == ()
+
+
+def test_mensajes_ordenados_por_mmsi():
+    """Los mensajes se devuelven ordenados por mmsi."""
+    _, mensajes = barcos_y_mensajes()
+    mmsis = [m.mmsi for m in mensajes]
+    assert mmsis == sorted(mmsis)
+
+
+def test_mensaje_copia_clase_y_sin_eslora():
+    """Cada mensaje lleva la clase AIS de su barco y la eslora en None."""
+    vessels, mensajes = barcos_y_mensajes()
+    clase_por_mmsi = {b.mmsi: b.ais_class for b in vessels if b.has_ais}
+    for m in mensajes:
+        assert m.ais_class == clase_por_mmsi[m.mmsi]
+        assert m.length_m is None
+
+
+@pytest.mark.parametrize("semilla", range(20))
+def test_edades_dentro_del_intervalo_de_su_clase(semilla):
+    """La edad de cada mensaje está en [0, intervalo de emisión de su clase]."""
+    _, mensajes = barcos_y_mensajes(semilla=semilla)
+    intervalos = {"A": CONFIG.report_interval_a_s, "B": CONFIG.report_interval_b_s}
+    for m in mensajes:
+        edad = (CONFIG.t_image_utc - m.timestamp_utc).total_seconds()
+        assert 0 <= edad <= intervalos[m.ais_class]
+
+
+def test_sin_ruido_posicion_exacta():
+    """Sin ruido, posición del mensaje = posición real − velocidad × edad, exactamente."""
+    vessels, mensajes = barcos_y_mensajes(SIN_RUIDO)
+    barco_por_mmsi = {b.mmsi: b for b in vessels if b.has_ais}
+    for m in mensajes:
+        b = barco_por_mmsi[m.mmsi]
+        edad = (SIN_RUIDO.t_image_utc - m.timestamp_utc).total_seconds()
+        vx, vy = velocity_components(b.sog_mps, b.cog_deg)
+        assert m.x_m == b.x_m - vx * edad
+        assert m.y_m == b.y_m - vy * edad
+
+
+def test_sin_ruido_sog_y_cog_reales():
+    """Sin ruido, el sog y el cog del mensaje coinciden con los reales."""
+    vessels, mensajes = barcos_y_mensajes(SIN_RUIDO)
+    barco_por_mmsi = {b.mmsi: b for b in vessels if b.has_ais}
+    for m in mensajes:
+        assert m.sog_mps == barco_por_mmsi[m.mmsi].sog_mps
+        assert m.cog_deg == barco_por_mmsi[m.mmsi].cog_deg
+
+
+def test_con_ruido_sog_y_cog_distintos_de_los_reales():
+    """Con el ruido por defecto, el sog y el cog enviados difieren de los reales."""
+    vessels, mensajes = barcos_y_mensajes()
+    barco_por_mmsi = {b.mmsi: b for b in vessels if b.has_ais}
+    assert all(m.sog_mps != barco_por_mmsi[m.mmsi].sog_mps for m in mensajes)
+    assert all(m.cog_deg != barco_por_mmsi[m.mmsi].cog_deg for m in mensajes)
+
+
+def test_con_ruido_siempre_valido():
+    """Con ruido fuerte y barcos casi parados, todos los mensajes son válidos.
+
+    La configuración fuerza los casos límite: sog real ≤ 0,3 m/s con ruido de
+    σ = 0,5 m/s (habrá sog negativos que recortar) y σ_cog = 30° (habrá rumbos
+    que se salen de [0, 360)). Si algún ajuste fallara, AISMessage lanzaría
+    ValueError al crearse. Se comprueba además que esos casos han ocurrido.
+    """
+    config = replace(CONFIG, sog_max_mps=0.3, sigma_sog_mps=0.5, sigma_cog_deg=30.0)
+    hubo_recorte = hubo_vuelta = False
+    for semilla in range(200):
+        vessels, mensajes = barcos_y_mensajes(config, semilla)
+        barco_por_mmsi = {b.mmsi: b for b in vessels if b.has_ais}
+        for m in mensajes:
+            assert m.sog_mps >= 0
+            assert 0 <= m.cog_deg < 360
+            hubo_recorte |= m.sog_mps == 0.0
+            hubo_vuelta |= abs(m.cog_deg - barco_por_mmsi[m.mmsi].cog_deg) > 180
+    assert hubo_recorte and hubo_vuelta
+
+
+def test_ruido_gps_con_la_sigma_configurada():
+    """El error de posición tiene una desviación típica próxima a sigma_gps_m.
+
+    Con barcos parados, la posición del mensaje es la real más el ruido, así
+    que la desviación típica de la diferencia debe aproximarse a σ_gps.
+    """
+    config = replace(CONFIG, n_vessels=2000, frac_without_ais=0.0,
+                     sog_max_mps=0.0, sigma_gps_m=10.0)
+    vessels, mensajes = barcos_y_mensajes(config)
+    barco_por_mmsi = {b.mmsi: b for b in vessels}
+    errores_x = [m.x_m - barco_por_mmsi[m.mmsi].x_m for m in mensajes]
+    errores_y = [m.y_m - barco_por_mmsi[m.mmsi].y_m for m in mensajes]
+    assert np.std(errores_x) == pytest.approx(10.0, rel=0.05)
+    assert np.std(errores_y) == pytest.approx(10.0, rel=0.05)
+
+
+def test_mensajes_reproducibles():
+    """Misma semilla → mensajes idénticos; semillas distintas → mensajes distintos."""
+    assert barcos_y_mensajes(semilla=3) == barcos_y_mensajes(semilla=3)
+    assert barcos_y_mensajes(semilla=3)[1] != barcos_y_mensajes(semilla=4)[1]
