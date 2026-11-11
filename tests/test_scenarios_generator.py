@@ -1,7 +1,7 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Tests del generador de escenarios: configuración, barcos, huella y mensajes AIS."""
+"""Tests del generador de escenarios: configuración, barcos, huella, AIS y detecciones."""
 
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
@@ -16,6 +16,8 @@ from tfg_uas_ais.scenarios.generator import (
     Vessel,
     footprint_from_config,
     generate_ais_messages,
+    generate_detections,
+    generate_scenario,
     generate_vessels,
 )
 
@@ -332,3 +334,176 @@ def test_mensajes_reproducibles():
     """Misma semilla → mensajes idénticos; semillas distintas → mensajes distintos."""
     assert barcos_y_mensajes(semilla=3) == barcos_y_mensajes(semilla=3)
     assert barcos_y_mensajes(semilla=3)[1] != barcos_y_mensajes(semilla=4)[1]
+
+
+# --- Detecciones y verdad de referencia ------------------------------------------
+
+# Huella igual a la zona: todos los barcos son visibles (para tests estadísticos).
+HUELLA_TOTAL = replace(CONFIG, footprint_width_m=CONFIG.zone_width_m,
+                       footprint_height_m=CONFIG.zone_height_m)
+
+
+def ids_dentro(escenario):
+    """Conjunto de vessel_id de los barcos que están dentro de la huella."""
+    return {b.vessel_id for b in escenario.vessels
+            if escenario.footprint.contains(b.x_m, b.y_m)}
+
+
+@pytest.mark.parametrize("semilla", range(20))
+def test_ninguna_deteccion_fuera_de_la_huella(semilla):
+    """Todas las detecciones proceden de barcos dentro de la huella."""
+    escenario = generate_scenario(CONFIG, semilla)
+    for vessel_id in escenario.truth.values():
+        barco = escenario.vessels[vessel_id]
+        assert escenario.footprint.contains(barco.x_m, barco.y_m)
+
+
+def test_verdad_coherente_con_detecciones():
+    """La verdad tiene una entrada por detección y cada barco aparece una vez como mucho."""
+    escenario = generate_scenario(CONFIG, 42)
+    assert set(escenario.truth) == {d.det_id for d in escenario.detections}
+    vessel_ids = list(escenario.truth.values())
+    assert len(vessel_ids) == len(set(vessel_ids))
+
+
+def test_probabilidad_uno_detecta_todos_los_visibles():
+    """Con p_detection = 1 se detectan exactamente los barcos dentro de la huella."""
+    escenario = generate_scenario(replace(CONFIG, p_detection=1.0), 42)
+    assert set(escenario.truth.values()) == ids_dentro(escenario)
+
+
+def test_probabilidad_cero_no_detecta_nada():
+    """Con p_detection = 0 no hay detecciones ni verdad."""
+    escenario = generate_scenario(replace(CONFIG, p_detection=0.0), 42)
+    assert escenario.detections == ()
+    assert escenario.truth == {}
+
+
+def test_proporcion_detectada_proxima_a_p():
+    """Con muchos barcos visibles, la fracción detectada se aproxima a p_detection."""
+    config = replace(HUELLA_TOTAL, n_vessels=2000, p_detection=0.7)
+    escenario = generate_scenario(config, 42)
+    assert len(escenario.detections) / config.n_vessels == pytest.approx(0.7, abs=0.03)
+
+
+def test_sigma_de_las_detecciones():
+    """Todas las detecciones llevan sigma_m = sigma_geo_m."""
+    escenario = generate_scenario(CONFIG, 42)
+    assert all(d.sigma_m == CONFIG.sigma_geo_m for d in escenario.detections)
+
+
+def test_ruido_geo_con_la_sigma_configurada():
+    """El error de posición de las detecciones tiene desviación típica ≈ sigma_geo_m."""
+    config = replace(HUELLA_TOTAL, n_vessels=2000, p_detection=1.0, sigma_geo_m=10.0)
+    escenario = generate_scenario(config, 42)
+    errores_x, errores_y = [], []
+    for d in escenario.detections:
+        barco = escenario.vessels[escenario.truth[d.det_id]]
+        errores_x.append(d.x_m - barco.x_m)
+        errores_y.append(d.y_m - barco.y_m)
+    assert np.std(errores_x) == pytest.approx(10.0, rel=0.05)
+    assert np.std(errores_y) == pytest.approx(10.0, rel=0.05)
+
+
+def test_detecciones_de_barcos_sin_ais_conservan_su_identidad():
+    """Un barco sin AIS detectado aparece en la verdad con su vessel_id; su mmsi es None."""
+    config = replace(HUELLA_TOTAL, p_detection=1.0)
+    escenario = generate_scenario(config, 42)
+    sin_ais = [v for v in escenario.truth.values() if not escenario.vessels[v].has_ais]
+    assert len(sin_ais) == round(config.n_vessels * config.frac_without_ais)
+    assert all(escenario.vessels[v].mmsi is None for v in sin_ais)
+
+
+def test_orden_de_detecciones_barajado():
+    """El orden de las detecciones no sigue siempre el orden de los barcos."""
+    config = replace(HUELLA_TOTAL, p_detection=1.0)
+    ordenes = [list(generate_scenario(config, s).truth.values()) for s in range(5)]
+    assert any(orden != sorted(orden) for orden in ordenes)
+
+
+def test_generate_detections_directo():
+    """generate_detections devuelve tuplas de GeoDetection y un dict de verdad."""
+    rng = np.random.default_rng(0)
+    vessels = generate_vessels(CONFIG, rng)
+    detecciones, verdad = generate_detections(vessels, CONFIG, rng)
+    assert isinstance(detecciones, tuple)
+    assert [d.det_id for d in detecciones] == [f"d{k}" for k in range(len(detecciones))]
+    assert set(verdad) == {d.det_id for d in detecciones}
+
+
+# --- Escenario completo ----------------------------------------------------------
+
+
+def test_misma_semilla_escenario_identico():
+    """Con la misma semilla, el escenario completo es idéntico."""
+    assert generate_scenario(CONFIG, 7) == generate_scenario(CONFIG, 7)
+
+
+def test_semillas_distintas_escenarios_distintos():
+    """Con semillas distintas, los escenarios difieren."""
+    assert generate_scenario(CONFIG, 7) != generate_scenario(CONFIG, 8)
+
+
+def test_escenario_sigue_el_orden_documentado():
+    """generate_scenario equivale a barcos → AIS → detecciones con un único Generator."""
+    rng = np.random.default_rng(5)
+    vessels = generate_vessels(CONFIG, rng)
+    mensajes = generate_ais_messages(vessels, CONFIG, rng)
+    detecciones, verdad = generate_detections(vessels, CONFIG, rng)
+    escenario = generate_scenario(CONFIG, 5)
+    assert escenario.vessels == vessels
+    assert escenario.ais_messages == mensajes
+    assert escenario.detections == detecciones
+    assert escenario.truth == verdad
+    assert escenario.seed == 5
+    assert escenario.config == CONFIG
+    assert escenario.footprint == footprint_from_config(CONFIG)
+
+
+def posiciones_por_barco(escenario):
+    """Diccionario vessel_id → (x, y) detectada, para comparar escenarios."""
+    return {escenario.truth[d.det_id]: (d.x_m, d.y_m) for d in escenario.detections}
+
+
+@pytest.mark.parametrize("semilla", range(10))
+@pytest.mark.parametrize("campo", ["footprint_width_m", "footprint_height_m"])
+def test_cambiar_huella_cambia_detecciones_pero_no_barcos_ni_ais(campo, semilla):
+    """Reducir la huella solo quita detecciones; barcos, AIS y el resto no cambian.
+
+    Con p_detection < 1, gracias a los números aleatorios comunes, los barcos
+    detectados con la huella pequeña son un subconjunto de los detectados con
+    la grande y tienen exactamente la misma posición detectada.
+    """
+    config = replace(CONFIG, p_detection=0.7)
+    grande = generate_scenario(config, semilla)
+    pequena = generate_scenario(replace(config, **{campo: getattr(config, campo) / 2}), semilla)
+    assert pequena.vessels == grande.vessels
+    assert pequena.ais_messages == grande.ais_messages
+    pos_grande = posiciones_por_barco(grande)
+    pos_pequena = posiciones_por_barco(pequena)
+    assert set(pos_pequena) <= set(pos_grande)
+    for vessel_id, posicion in pos_pequena.items():
+        assert posicion == pos_grande[vessel_id]
+
+
+def test_sorteo_independiente_de_la_huella():
+    """Un barco detectado con la huella pequeña se detecta también con la grande.
+
+    Se cuentan, en muchas semillas, los barcos que están dentro de la huella
+    pequeña: con la grande deben detectarse exactamente los mismos.
+    """
+    config = replace(CONFIG, p_detection=0.5)
+    pequena_cfg = replace(config, footprint_width_m=config.footprint_width_m / 2)
+    for semilla in range(30):
+        grande = generate_scenario(config, semilla)
+        pequena = generate_scenario(pequena_cfg, semilla)
+        dentro_pequena = ids_dentro(pequena)
+        detectados_grande = set(grande.truth.values()) & dentro_pequena
+        assert detectados_grande == set(pequena.truth.values())
+
+
+def test_escenario_inmutable():
+    """Reasignar un campo del escenario lanza FrozenInstanceError."""
+    escenario = generate_scenario(CONFIG, 0)
+    with pytest.raises(FrozenInstanceError):
+        escenario.detections = ()

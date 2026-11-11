@@ -19,6 +19,13 @@ Simplificaciones del modelo, a tener en cuenta al interpretar resultados:
   en una vista oblicua la huella real es un trapecio; la calculará ``georef``.
 - **Movimiento rectilíneo y uniforme.** Cada barco mantiene velocidad y rumbo
   constantes; no se simulan maniobras ni cambios de velocidad.
+- **Error de georreferenciación constante.** Todas las detecciones tienen el
+  mismo ``sigma_geo_m``. Es optimista: en vistas oblicuas el error crece con la
+  distancia a la cámara. La σ de cada detección la dará ``georef``.
+
+El escenario completo se genera con ``generate_scenario(config, seed)``, que
+extrae los números aleatorios siempre en el mismo orden: barcos → mensajes
+AIS → detecciones.
 """
 
 import math
@@ -27,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-from tfg_uas_ais.datamodel import AISMessage
+from tfg_uas_ais.datamodel import AISMessage, GeoDetection
 from tfg_uas_ais.kinematics import velocity_components, wrap_cog_deg
 
 # Prefijo MID de España en los MMSI (Maritime Identification Digits).
@@ -290,3 +297,97 @@ def generate_ais_messages(
         ))
 
     return tuple(sorted(mensajes, key=lambda m: m.mmsi))
+
+
+def generate_detections(
+    vessels: tuple[Vessel, ...], config: ScenarioConfig, rng: np.random.Generator
+) -> tuple[tuple[GeoDetection, ...], dict[str, int]]:
+    """Genera las detecciones de la imagen y su verdad de referencia.
+
+    - Solo pueden detectarse los barcos dentro de la huella; cada uno se
+      detecta con probabilidad ``p_detection``, de forma independiente.
+    - Posición detectada = posición real + ruido gaussiano (``sigma_geo_m``
+      por eje). Todas las detecciones llevan ``sigma_m = sigma_geo_m``:
+      simplificación optimista, porque en vistas oblicuas el error crece con la
+      distancia; la σ de cada detección la dará ``georef``.
+    - Números aleatorios comunes: el sorteo de detección y el ruido se extraen
+      para *todos* los barcos de la zona, en orden de ``vessel_id``, y después
+      se filtran los que están dentro de la huella. Así el sorteo de cada barco
+      no depende de la huella: con la misma semilla, reducir la huella solo
+      quita detecciones, sin cambiar las demás.
+    - El orden de las detecciones se baraja y los ``det_id`` se asignan después,
+      para que ni el orden ni el identificador revelen a qué barco corresponden.
+
+    Devuelve las detecciones y la verdad: ``det_id → vessel_id`` del barco real.
+    Se guarda el ``vessel_id`` y no el mmsi para no perder la identidad de los
+    barcos sin AIS; el mmsi se obtiene del ``Vessel``.
+    """
+    huella = footprint_from_config(config)
+    n = len(vessels)
+
+    # Sorteos para todos los barcos de la zona, sea cual sea la huella:
+    # sorteo[i] decide si se detecta el barco i y ruido[i] es su error (x, y).
+    sorteo = rng.random(size=n)
+    ruido = rng.normal(0.0, config.sigma_geo_m, size=(n, 2))
+
+    # Filtrado: visibles y detectados, en orden de vessel_id.
+    detectados = []
+    for i, barco in enumerate(vessels):
+        if huella.contains(barco.x_m, barco.y_m) and sorteo[i] < config.p_detection:
+            detectados.append(
+                (barco.vessel_id, barco.x_m + float(ruido[i, 0]), barco.y_m + float(ruido[i, 1]))
+            )
+
+    # Barajar y numerar: det_id según la posición tras barajar.
+    detecciones = []
+    verdad = {}
+    for k, indice in enumerate(rng.permutation(len(detectados))):
+        vessel_id, x, y = detectados[int(indice)]
+        det_id = f"d{k}"
+        detecciones.append(GeoDetection(det_id=det_id, x_m=x, y_m=y, sigma_m=config.sigma_geo_m))
+        verdad[det_id] = vessel_id
+
+    return tuple(detecciones), verdad
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """Escenario simulado completo: verdad, AIS recibido y detecciones de la imagen.
+
+    ``truth`` guarda identidades (qué barco real originó cada detección), no
+    categorías: decidir si un caso es "compatible" o "ambigua" es tarea del
+    sistema, no un hecho del escenario. Los barcos con AIS sin detección se
+    deducen comparando ``vessels`` con los valores de ``truth``.
+
+    Atención: ``frozen=True`` es superficial. Impide reasignar campos, pero el
+    ``dict`` de ``truth`` podría modificarse por dentro; no debe hacerse.
+    """
+
+    config: ScenarioConfig  # parámetros con los que se generó
+    seed: int  # semilla del generador aleatorio
+    footprint: Footprint  # huella de la cámara
+    vessels: tuple[Vessel, ...]  # verdad: todos los barcos de la zona
+    ais_messages: tuple[AISMessage, ...]  # último mensaje de cada barco con AIS
+    detections: tuple[GeoDetection, ...]  # detecciones ya situadas en el plano
+    truth: dict[str, int]  # det_id → vessel_id del barco real
+
+
+def generate_scenario(config: ScenarioConfig, seed: int) -> Scenario:
+    """Genera un escenario completo y reproducible a partir de una semilla.
+
+    Crea un único ``np.random.Generator`` con la semilla y lo pasa, en este
+    orden fijo, a la generación de barcos, de mensajes AIS y de detecciones.
+    """
+    rng = np.random.default_rng(seed)
+    vessels = generate_vessels(config, rng)
+    ais_messages = generate_ais_messages(vessels, config, rng)
+    detections, truth = generate_detections(vessels, config, rng)
+    return Scenario(
+        config=config,
+        seed=seed,
+        footprint=footprint_from_config(config),
+        vessels=vessels,
+        ais_messages=ais_messages,
+        detections=detections,
+        truth=truth,
+    )
