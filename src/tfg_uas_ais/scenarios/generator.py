@@ -93,6 +93,10 @@ class ScenarioConfig:
     sigma_gps_m: float = 10.0  # m, ruido del GPS por eje (0 = sin ruido)
     sigma_sog_mps: float = 0.2  # m/s, ruido de la velocidad enviada (0 = sin ruido)
     sigma_cog_deg: float = 3.0  # grados, ruido del rumbo enviado (0 = sin ruido)
+    # Retraso fijo que se suma a la edad de todos los mensajes. Representa el
+    # retardo de recepción o un AIS que lleva un rato sin emitir. Es la variable
+    # que barre el experimento 1 (sensibilidad a la edad del AIS).
+    ais_delay_s: float = 0.0  # s, retraso fijo de los mensajes AIS (0 = sin retraso)
 
     # --- Detección ---
     # σ constante en toda la imagen: simplificación optimista, véase el
@@ -132,6 +136,8 @@ class ScenarioConfig:
                 f"sigma_sog_mps debe ser finita y >= 0 m/s (recibido: {self.sigma_sog_mps})")
         _exigir(_finito_y_al_menos(self.sigma_cog_deg, 0),
                 f"sigma_cog_deg debe ser finita y >= 0 grados (recibido: {self.sigma_cog_deg})")
+        _exigir(_finito_y_al_menos(self.ais_delay_s, 0),
+                f"ais_delay_s debe ser finito y >= 0 s (recibido: {self.ais_delay_s})")
         _exigir(_finito_y_mayor_que(self.sigma_geo_m, 0),
                 f"sigma_geo_m debe ser finita y > 0 m (recibido: {self.sigma_geo_m})")
         _exigir(_es_proporcion(self.p_detection),
@@ -237,7 +243,10 @@ def generate_ais_messages(
 
     El mensaje se construye "hacia atrás" desde el estado real en ``t_image_utc``:
 
-    1. Edad uniforme en [0, intervalo de emisión de su clase].
+    1. Edad = ``ais_delay_s`` + uniforme en [0, intervalo de emisión de su
+       clase]. El retraso no extrae números aleatorios: con la misma semilla,
+       cambiarlo solo envejece los mensajes (barcos, ruido y detecciones son
+       idénticos).
     2. Instante del mensaje = t − edad.
     3. Posición = posición real − velocidad × edad (movimiento rectilíneo y
        uniforme) + ruido gaussiano del GPS (``sigma_gps_m`` por eje).
@@ -260,9 +269,12 @@ def generate_ais_messages(
         if not barco.has_ais:
             continue
 
-        # 1-2. Edad e instante del mensaje.
+        # 1-2. Edad e instante del mensaje. El retraso y la parte sorteada se
+        # restan por separado para que el retraso quede exacto: datetime redondea
+        # a microsegundos y así el redondeo solo afecta a la parte sorteada.
         edad_sorteada = rng.uniform(0.0, intervalos[barco.ais_class])
-        instante = t - timedelta(seconds=float(edad_sorteada))
+        instante = (t - timedelta(seconds=config.ais_delay_s)
+                    - timedelta(seconds=float(edad_sorteada)))
         edad = (t - instante).total_seconds()  # edad tras redondear a µs
 
         # 3. Posición en el instante del mensaje, más ruido del GPS.

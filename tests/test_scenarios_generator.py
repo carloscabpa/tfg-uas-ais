@@ -51,6 +51,7 @@ def test_config_por_defecto_valida():
     assert CONFIG.sigma_geo_m == 10.0
     assert CONFIG.sigma_sog_mps == 0.2
     assert CONFIG.sigma_cog_deg == 3.0
+    assert CONFIG.ais_delay_s == 0.0  # sin retraso: los escenarios de antes no cambian
     assert CONFIG.t_image_utc.utcoffset() == timedelta(0)
 
 
@@ -71,6 +72,7 @@ def test_config_inmutable():
     ("sigma_gps_m", -1.0), ("sigma_gps_m", INF), ("sigma_gps_m", NAN),
     ("sigma_sog_mps", -0.1), ("sigma_sog_mps", INF), ("sigma_sog_mps", NAN),
     ("sigma_cog_deg", -0.1), ("sigma_cog_deg", INF), ("sigma_cog_deg", NAN),
+    ("ais_delay_s", -1.0), ("ais_delay_s", INF), ("ais_delay_s", NAN),
     ("sigma_geo_m", 0.0), ("sigma_geo_m", INF), ("sigma_geo_m", NAN),
     ("p_detection", -0.1), ("p_detection", 1.1), ("p_detection", NAN),
     ("footprint_width_m", 0.0), ("footprint_width_m", INF), ("footprint_width_m", NAN),
@@ -334,6 +336,58 @@ def test_mensajes_reproducibles():
     """Misma semilla → mensajes idénticos; semillas distintas → mensajes distintos."""
     assert barcos_y_mensajes(semilla=3) == barcos_y_mensajes(semilla=3)
     assert barcos_y_mensajes(semilla=3)[1] != barcos_y_mensajes(semilla=4)[1]
+
+
+# --- Retraso fijo de los mensajes AIS (experimento 1) -----------------------------
+
+RETRASO_S = 30.0
+CON_RETRASO = replace(CONFIG, ais_delay_s=RETRASO_S)
+
+
+@pytest.mark.parametrize("semilla", range(5))
+def test_retraso_no_cambia_barcos_ni_detecciones(semilla):
+    """Con la misma semilla, el retraso no cambia barcos, detecciones ni verdad.
+
+    El retraso no extrae números aleatorios: si lo hiciera, se desplazarían
+    los sorteos posteriores y las detecciones serían distintas.
+    """
+    sin = generate_scenario(CONFIG, semilla)
+    con = generate_scenario(CON_RETRASO, semilla)
+    assert con.vessels == sin.vessels
+    assert con.detections == sin.detections
+    assert con.truth == sin.truth
+
+
+@pytest.mark.parametrize("semilla", range(5))
+def test_retraso_envejece_cada_mensaje(semilla):
+    """Con retraso, cada mensaje es exactamente RETRASO_S más antiguo y nada más cambia.
+
+    - Instante: exactamente RETRASO_S antes (sin error de redondeo).
+    - Velocidad y rumbo enviados: idénticos (mismo ruido).
+    - Posición: desplazada hacia atrás lo que el barco recorre en RETRASO_S.
+    """
+    vessels, sin = barcos_y_mensajes(CONFIG, semilla)
+    _, con = barcos_y_mensajes(CON_RETRASO, semilla)
+    barco_por_mmsi = {b.mmsi: b for b in vessels if b.has_ais}
+    assert [m.mmsi for m in con] == [m.mmsi for m in sin]
+    for m_sin, m_con in zip(sin, con):
+        assert m_sin.timestamp_utc - m_con.timestamp_utc == timedelta(seconds=RETRASO_S)
+        assert m_con.sog_mps == m_sin.sog_mps
+        assert m_con.cog_deg == m_sin.cog_deg
+        b = barco_por_mmsi[m_con.mmsi]
+        vx, vy = velocity_components(b.sog_mps, b.cog_deg)
+        assert m_con.x_m == pytest.approx(m_sin.x_m - vx * RETRASO_S, abs=1e-9)
+        assert m_con.y_m == pytest.approx(m_sin.y_m - vy * RETRASO_S, abs=1e-9)
+
+
+@pytest.mark.parametrize("semilla", range(5))
+def test_edades_con_retraso(semilla):
+    """Con retraso, la edad está en [retraso, retraso + intervalo de su clase]."""
+    _, mensajes = barcos_y_mensajes(CON_RETRASO, semilla)
+    intervalos = {"A": CONFIG.report_interval_a_s, "B": CONFIG.report_interval_b_s}
+    for m in mensajes:
+        edad = (CONFIG.t_image_utc - m.timestamp_utc).total_seconds()
+        assert RETRASO_S <= edad <= RETRASO_S + intervalos[m.ais_class]
 
 
 # --- Detecciones y verdad de referencia ------------------------------------------
