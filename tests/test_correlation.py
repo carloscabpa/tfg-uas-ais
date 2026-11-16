@@ -48,6 +48,8 @@ SIGMA_AIS = 8.0  # m, σ del AIS en la «duda combinada 10 m»
 # MMSI de los casos (prefijo 224 de España).
 A1 = 224000001
 A2 = 224000002
+A3 = 224000003
+A4 = 224000004
 
 
 # --- Funciones auxiliares ----------------------------------------------------------
@@ -342,6 +344,97 @@ def test_unpaired_ais_notes_centro_fuera():
     """Un AIS con el centro fuera no debe llegar aquí: se lanza ValueError."""
     with pytest.raises(ValueError):
         unpaired_ais_notes(ais(A1, 105, 0, 20), HUELLA)
+
+
+# --- Paso 5: correlate (lo que no cubren los casos CP) -------------------------------
+
+
+def en_orden(resultados):
+    """Lista (no Counter) de (categoría, det_id, mmsi): aquí sí importa el orden."""
+    return [(r.category,
+             r.detection.det_id if r.detection else None,
+             r.ais.mmsi if r.ais else None) for r in resultados]
+
+
+def test_correlate_orden_de_salida():
+    """Parejas por det_id, luego detecciones sin AIS por det_id, luego AIS por MMSI.
+
+    La entrada llega desordenada y las parejas se cruzan (D1–A3, D3–A1) para
+    que ordenar por MMSI en lugar de por det_id no pase el test. Todos los
+    puntos están a más de 30 m de los demás salvo sus parejas (a 5 m).
+    """
+    detecciones = [det("D4", 0, -60, SIGMA_DET), det("D2", 60, 0, SIGMA_DET),
+                   det("D3", -60, 0, SIGMA_DET), det("D1", 0, 0, SIGMA_DET)]
+    posiciones = [ais(A4, 60, 60, SIGMA_AIS), ais(A2, -60, 60, SIGMA_AIS),
+                  ais(A1, -55, 0, SIGMA_AIS), ais(A3, 5, 0, SIGMA_AIS)]
+
+    assert en_orden(correlar(detecciones, posiciones)) == [
+        ("compatible", "D1", A3),
+        ("compatible", "D3", A1),
+        ("deteccion_sin_ais", "D2", None),
+        ("deteccion_sin_ais", "D4", None),
+        ("ais_sin_deteccion", None, A2),
+        ("ais_sin_deteccion", None, A4),
+    ]
+
+
+def test_correlate_candidatos_ordenados_por_coste():
+    """candidates va de menor a mayor coste, no por MMSI.
+
+    D(0,0) se empareja con A1(10,0) (1,0). Las alternativas son A3(−18,0)
+    con 1,8 y A2(0,25) con 2,5: deben salir A3 y luego A2, aunque A2 < A3.
+    """
+    resultados = correlar([det("D1", 0, 0, SIGMA_DET)],
+                          [ais(A1, 10, 0, SIGMA_AIS), ais(A2, 0, 25, SIGMA_AIS),
+                           ais(A3, -18, 0, SIGMA_AIS)])
+    pareja = buscar(resultados, "D1", A1)
+    assert ids_candidatos(pareja) == [A3, A2]
+    assert [c.normalized_cost for c in pareja.candidates] == pytest.approx([1.8, 2.5])
+
+
+def test_correlate_varias_notas_unidas_con_separador():
+    """Una pareja con dos motivos los une con SEPARADOR_NOTAS, en orden."""
+    resultados = correlar([det("D1", 0, 0, SIGMA_DET)],
+                          [ais(A1, 27, 0, SIGMA_AIS, age_s=90, stale=True)])
+    assert resultados[0].note == NOTA_BARRERA + SEPARADOR_NOTAS + NOTA_OBSOLETO
+
+
+def test_correlate_deteccion_sin_pareja_con_candidato():
+    """Dos detecciones cerca de un solo AIS: la que queda sin pareja lo lleva en candidates.
+
+    D1(0,0)–A1(2,0) cuesta 0,2 y D2(12,0)–A1 cuesta 1,0. A1 se empareja con
+    D1; D2 queda sin AIS, con A1 como candidato (emparejado con otra).
+    """
+    resultados = correlar([det("D1", 0, 0, SIGMA_DET), det("D2", 12, 0, SIGMA_DET)],
+                          [ais(A1, 2, 0, SIGMA_AIS)])
+    assert resumen(resultados) == Counter([
+        ("ambigua", "D1", A1),          # D2 es una alternativa cercana (1,0 − 0,2 < 1)
+        ("deteccion_sin_ais", "D2", None),
+    ])
+    sin_pareja = buscar(resultados, "D2", None)
+    assert ids_candidatos(sin_pareja) == [A1]
+    assert sin_pareja.note == ""
+
+
+def test_correlate_empate_no_depende_del_orden_de_entrada():
+    """Dos detecciones exactamente a la misma distancia de un AIS (empate de coste).
+
+    SciPy desempata por la posición en la matriz; como correlate ordena la
+    entrada, el resultado es el mismo sea cual sea el orden de las listas.
+    """
+    d1, d2 = det("D1", -5, 0, SIGMA_DET), det("D2", 5, 0, SIGMA_DET)
+    a1 = ais(A1, 0, 0, SIGMA_AIS)
+    assert en_orden(correlar([d1, d2], [a1])) == en_orden(correlar([d2, d1], [a1]))
+
+
+@pytest.mark.parametrize("detecciones, posiciones, mensaje", [
+    ([det("D1", 0, 0, SIGMA_DET), det("D1", 50, 0, SIGMA_DET)], [], r"det_id.*'D1'"),
+    ([], [ais(A1, 0, 0, SIGMA_AIS), ais(A1, 50, 0, SIGMA_AIS)], rf"mmsi.*{A1}"),
+], ids=["det_id", "mmsi"])
+def test_correlate_repetidos_dice_cual(detecciones, posiciones, mensaje):
+    """El mensaje de error nombra el campo y el valor repetido."""
+    with pytest.raises(ValueError, match=mensaje):
+        correlar(detecciones, posiciones)
 
 
 # --- Casos de prueba ---------------------------------------------------------------

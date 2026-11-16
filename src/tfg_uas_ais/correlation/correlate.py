@@ -3,6 +3,13 @@
 # Autor: Carlos · Licencia: AGPL-3.0
 """Correlación entre detecciones y posiciones AIS (sección 4.6 de ARQUITECTURA).
 
+La función principal es ``correlate``, que encadena los pasos:
+
+1. ``cost_matrix``: coste normalizado de cada par detección–AIS.
+2. ``assign``: reparto óptimo uno a uno con barrera (``k_gate``).
+3. ``pair_notes``: motivos de ambigüedad de cada pareja.
+4. ``unpaired_ais_notes``: notas de los AIS sin pareja dentro de la huella.
+
 Este módulo solo depende de ``datamodel``: no debe importar nada del simulador
 (``scenarios``), porque con datos reales no lo hay.
 """
@@ -14,7 +21,13 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from tfg_uas_ais.datamodel import AISPosition, CorrelationResult, Footprint, GeoDetection
+from tfg_uas_ais.datamodel import (
+    AISPosition,
+    Candidate,
+    CorrelationResult,
+    Footprint,
+    GeoDetection,
+)
 
 # --- Notas de los resultados -----------------------------------------------------
 # Textos fijos que el código y los tests comparten (nadie los escribe a mano).
@@ -37,6 +50,11 @@ def _exigir(condicion: bool, mensaje: str) -> None:
     """Lanza ValueError con el mensaje dado si la condición no se cumple."""
     if not condicion:
         raise ValueError(mensaje)
+
+
+def _distancia_m(d: GeoDetection, a: AISPosition) -> float:
+    """Distancia euclídea (m) entre una detección y una posición AIS."""
+    return math.hypot(d.x_m - a.x_m, d.y_m - a.y_m)
 
 
 @dataclass(frozen=True)
@@ -90,9 +108,8 @@ def cost_matrix(
     costes = np.zeros((len(detections), len(ais_positions)))
     for i, d in enumerate(detections):
         for j, a in enumerate(ais_positions):
-            distancia_m = math.hypot(d.x_m - a.x_m, d.y_m - a.y_m)
             duda_m = math.sqrt(d.sigma_m**2 + a.sigma_m**2)
-            costes[i, j] = distancia_m / duda_m
+            costes[i, j] = _distancia_m(d, a) / duda_m
     return costes
 
 
@@ -200,7 +217,117 @@ def correlate(
 ) -> list[CorrelationResult]:
     """Compara las detecciones con las posiciones AIS y clasifica cada caso.
 
-    Pendiente de implementar (subpaso d). Lanza NotImplementedError para que
-    los tests CP-01 a CP-18 fallen por la razón correcta.
+    - Para emparejar se usan **todos** los AIS, dentro o fuera de la huella.
+    - Cada pareja es ``compatible`` o ``ambigua`` (con su motivo en ``note``).
+    - Toda detección sin pareja es ``deteccion_sin_ais``.
+    - Un AIS sin pareja es ``ais_sin_deteccion`` si su centro está en la
+      huella (borde incluido); si está fuera, no se informa.
+    - ``candidates``: las otras opciones dentro de la barrera, por coste.
+
+    Orden de salida (determinista): parejas por ``det_id``, luego detecciones
+    sin AIS por ``det_id`` y luego AIS sin detección por MMSI.
+
+    Lanza ValueError si hay ``det_id`` o MMSI repetidos.
     """
-    raise NotImplementedError("correlate() todavía no está implementada")
+    _exigir_unicos("det_id", [d.det_id for d in detections])
+    _exigir_unicos("mmsi", [a.mmsi for a in ais_positions])
+
+    # Se ordena la entrada para que el resultado no dependa del orden en que
+    # llegan los datos, ni siquiera en un empate de costes (SciPy desempata
+    # por posición en la matriz). Además, así las parejas salen por det_id.
+    detections = sorted(detections, key=lambda d: d.det_id)
+    ais_positions = sorted(ais_positions, key=lambda a: a.mmsi)
+
+    costs = cost_matrix(detections, ais_positions)
+    parejas = assign(costs, config.k_gate)
+
+    resultados = []
+
+    # 1. Parejas (ordenadas por det_id): compatibles o ambiguas.
+    for i, j in parejas:
+        d, a = detections[i], ais_positions[j]
+        notas = pair_notes(i, j, costs, ais_positions, config)
+        resultados.append(CorrelationResult(
+            category="ambigua" if notas else "compatible",
+            detection=d,
+            ais=a,
+            distance_m=_distancia_m(d, a),
+            normalized_cost=float(costs[i, j]),
+            candidates=_candidatos(i, j, costs, detections, ais_positions, config.k_gate),
+            note=SEPARADOR_NOTAS.join(notas),
+        ))
+
+    filas_emparejadas = {i for i, _ in parejas}
+    columnas_emparejadas = {j for _, j in parejas}
+
+    # 2. Detecciones sin pareja (por det_id): siempre se informan.
+    for i, d in enumerate(detections):
+        if i not in filas_emparejadas:
+            resultados.append(CorrelationResult(
+                category="deteccion_sin_ais",
+                detection=d,
+                ais=None,
+                distance_m=None,
+                normalized_cost=None,
+                candidates=_candidatos(i, None, costs, detections, ais_positions, config.k_gate),
+            ))
+
+    # 3. AIS sin pareja (por MMSI): solo los que tienen el centro en la huella.
+    for j, a in enumerate(ais_positions):
+        if j not in columnas_emparejadas and footprint.contains(a.x_m, a.y_m):
+            resultados.append(CorrelationResult(
+                category="ais_sin_deteccion",
+                detection=None,
+                ais=a,
+                distance_m=None,
+                normalized_cost=None,
+                candidates=_candidatos(None, j, costs, detections, ais_positions, config.k_gate),
+                note=SEPARADOR_NOTAS.join(unpaired_ais_notes(a, footprint)),
+            ))
+
+    return resultados
+
+
+def _exigir_unicos(nombre: str, valores: list) -> None:
+    """Lanza ValueError si algún valor aparece más de una vez, y dice cuáles.
+
+    Un MMSI repetido es un caso límite conocido: dos barcos con el mismo MMSI
+    se funden al agrupar por MMSI. Aquí no se intenta adivinar cuál es cuál.
+    """
+    repetidos = sorted({v for v in valores if valores.count(v) > 1})
+    _exigir(not repetidos, f"{nombre} repetido en la entrada: {repetidos}")
+
+
+def _candidatos(
+    i: int | None,
+    j: int | None,
+    costs: np.ndarray,
+    detections: Sequence[GeoDetection],
+    ais_positions: Sequence[AISPosition],
+    k_gate: float,
+) -> tuple[Candidate, ...]:
+    """Otras opciones dentro de la barrera (c <= k_gate), ordenadas por coste.
+
+    - Si ``i`` tiene valor (hay detección): los AIS de la fila i, salvo la
+      columna j (su pareja, si la tiene).
+    - Si ``j`` tiene valor (hay AIS): las detecciones de la columna j, salvo
+      la fila i.
+
+    Para una pareja se pasan los dos índices; para una detección sin pareja,
+    ``j = None``; para un AIS sin pareja, ``i = None``. Como ``k != None`` es
+    siempre cierto, con None no se excluye nada. ``sorted`` es estable: en un
+    empate de coste se mantiene el orden de inserción (AIS por MMSI y luego
+    detecciones por det_id), así que el resultado es determinista.
+    """
+    candidatos = []
+    if i is not None:
+        for k, a in enumerate(ais_positions):
+            if k != j and costs[i, k] <= k_gate:
+                candidatos.append(
+                    Candidate(detection=None, ais=a, normalized_cost=float(costs[i, k])))
+    if j is not None:
+        for l, d in enumerate(detections):
+            if l != i and costs[l, j] <= k_gate:
+                candidatos.append(
+                    Candidate(detection=d, ais=None, normalized_cost=float(costs[l, j])))
+    return tuple(sorted(candidatos, key=lambda c: c.normalized_cost))
