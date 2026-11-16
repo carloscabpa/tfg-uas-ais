@@ -18,9 +18,8 @@ from tfg_uas_ais.datamodel import AISPosition, CorrelationResult, Footprint, Geo
 
 # --- Notas de los resultados -----------------------------------------------------
 # Textos fijos que el código y los tests comparten (nadie los escribe a mano).
-# Si un resultado tiene varias, se unen con SEPARADOR_NOTAS. Una nota puede
-# llevar detalles tras «: » (p. ej. «alternativa cercana: AIS 224000002 a 0,6
-# dudas»); el texto anterior a los dos puntos es siempre la constante.
+# Si un resultado tiene varias, se unen con SEPARADOR_NOTAS. Las notas no
+# llevan detalles: las alternativas, con su coste, ya están en ``candidates``.
 NOTA_ALTERNATIVA = "alternativa cercana"
 NOTA_BARRERA = "cerca de la barrera"
 NOTA_OBSOLETO = "AIS obsoleto"
@@ -46,8 +45,10 @@ class CorrelationConfig:
 
     - ``k_gate``: barrera. Un par detección–AIS es válido si ``c <= k_gate``.
     - ``delta_ambiguedad``: una pareja es ambigua si alguna alternativa cuesta
-      menos de ``c₁ + delta_ambiguedad``. Con 0 este criterio queda desactivado
-      (útil para comparar «con y sin ambigüedad»).
+      menos de ``c₁ + delta_ambiguedad``. Con 0 solo cuentan las alternativas
+      estrictamente más baratas que la pareja: ese caso (CP-18) es el error
+      peligroso y se marca siempre. La comparativa «sin ambigüedad» se hace en
+      la evaluación, contando «ambigua» como «compatible».
     - ``k_borde``: una pareja con ``c₁ > k_borde`` está cerca de la barrera y es
       ambigua. Con ``k_borde = k_gate`` este criterio queda desactivado.
     """
@@ -127,6 +128,45 @@ def assign(costs: np.ndarray, k_gate: float) -> list[tuple[int, int]]:
             # int() convierte el entero de NumPy en un int normal de Python.
             parejas.append((int(i), int(j)))
     return parejas
+
+
+def pair_notes(
+    i: int,
+    j: int,
+    costs: np.ndarray,
+    ais_positions: Sequence[AISPosition],
+    config: CorrelationConfig,
+) -> list[str]:
+    """Motivos de ambigüedad de la pareja (detección i, AIS j). Vacía = compatible.
+
+    Se aplica después del reparto a cada pareja válida, con coste ``c₁``.
+    Comprueba, en este orden:
+
+    1. **Alternativa cercana** (``NOTA_ALTERNATIVA``): otro AIS para la
+       detección (resto de la fila i) u otra detección para el AIS (resto de
+       la columna j), dentro de la barrera, con ``c₂ − c₁ < delta_ambiguedad``.
+       La resta es con signo: una alternativa más barata que la pareja (el
+       reparto global le dio a la detección su segunda opción) también cuenta.
+    2. **Cerca de la barrera** (``NOTA_BARRERA``): ``c₁ > k_borde``.
+    3. **AIS obsoleto** (``NOTA_OBSOLETO``): el AIS j es ``stale``.
+
+    Aunque haya varias alternativas, la nota de alternativa aparece una vez.
+    """
+    c1 = costs[i, j]
+    n_detecciones, n_ais = costs.shape
+    # Costes de las otras opciones: la propia pareja (i, j) no es alternativa.
+    alternativas = [costs[i, k] for k in range(n_ais) if k != j]
+    alternativas += [costs[l, j] for l in range(n_detecciones) if l != i]
+
+    notas = []
+    if any(c2 <= config.k_gate and c2 - c1 < config.delta_ambiguedad
+           for c2 in alternativas):
+        notas.append(NOTA_ALTERNATIVA)
+    if c1 > config.k_borde:
+        notas.append(NOTA_BARRERA)
+    if ais_positions[j].stale:
+        notas.append(NOTA_OBSOLETO)
+    return notas
 
 
 def correlate(

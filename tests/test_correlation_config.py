@@ -23,7 +23,7 @@ def test_valores_por_defecto():
 
 
 @pytest.mark.parametrize("cambios", [
-    {"delta_ambiguedad": 0.0},  # desactiva el criterio de alternativa
+    {"delta_ambiguedad": 0.0},  # solo cuentan las alternativas más baratas
     {"k_borde": 3.0},           # k_borde = k_gate: desactiva el criterio de barrera
     {"k_gate": 0.1, "k_borde": 0.1},  # valores pequeños pero válidos
 ])

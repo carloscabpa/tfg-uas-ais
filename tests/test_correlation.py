@@ -16,6 +16,7 @@ Los casos CP-01 a CP-18 los validó el autor el 16/11. Datos comunes a todos:
 
 import math
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -32,6 +33,7 @@ from tfg_uas_ais.correlation.correlate import (
     assign,
     correlate,
     cost_matrix,
+    pair_notes,
 )
 from tfg_uas_ais.datamodel import AISPosition, Footprint, GeoDetection
 
@@ -231,6 +233,88 @@ def test_assign_devuelve_enteros_de_python_ordenados_por_fila():
     parejas = assign(costes, K_GATE)
     assert parejas == [(0, 1), (1, 0), (2, 2)]
     assert all(type(i) is int and type(j) is int for i, j in parejas)
+
+
+# --- Paso 3: criterio de ambigüedad de una pareja ------------------------------------
+# Las matrices de coste se escriben a mano: aquí solo importa el criterio.
+
+
+def lista_ais(m, obsoleto=None):
+    """m posiciones AIS (columnas de la matriz); la de índice `obsoleto` es stale."""
+    return [ais(A1 + j, 0, 0, SIGMA_AIS, stale=(j == obsoleto)) for j in range(m)]
+
+
+def notas_de(costes, i=0, j=0, config=CONFIG, obsoleto=None):
+    """Llama a pair_notes con una matriz escrita a mano."""
+    costes = np.array(costes)
+    return pair_notes(i, j, costes, lista_ais(costes.shape[1], obsoleto), config)
+
+
+def test_pair_notes_sin_motivos():
+    """Pareja barata y alternativa claramente peor (1,5 más): compatible."""
+    assert notas_de([[0.5, 2.0]]) == []
+
+
+def test_pair_notes_la_propia_pareja_no_es_alternativa():
+    """Con un solo par no hay alternativas (si contase, 0,5 − 0,5 = 0 < 1 sería ambigua)."""
+    assert notas_de([[0.5]]) == []
+
+
+@pytest.mark.parametrize("costes, i, j, esperado", [
+    ([[1.0, 1.6]], 0, 0, [NOTA_ALTERNATIVA]),             # otro AIS para la detección
+    ([[1.0], [1.6]], 0, 0, [NOTA_ALTERNATIVA]),           # otra detección para el AIS
+    ([[2.0, 0.5]], 0, 0, [NOTA_ALTERNATIVA]),             # alternativa más barata (CP-18)
+    ([[0.5, 1.5]], 0, 0, []),                             # diferencia = delta: no cuenta
+    ([[2.4, 3.0]], 0, 0, [NOTA_ALTERNATIVA]),             # alternativa justo en la barrera
+    ([[2.4, 3.1]], 0, 0, []),                             # alternativa fuera de la barrera
+    ([[1.0, 1.2], [1.1, 3.2]], 0, 1, [NOTA_ALTERNATIVA]),  # CP-03: D1–A2, alternativa A1
+    ([[1.0, 1.2], [1.1, 3.2]], 1, 0, [NOTA_ALTERNATIVA]),  # CP-03: D2–A1, alternativa D1
+    ([[0.5, 9.0], [9.0, 0.6]], 0, 0, []),                 # 0,6 está en otra fila y columna
+], ids=["otro_ais", "otra_deteccion", "mas_barata", "diferencia_igual_a_delta",
+        "alternativa_en_la_barrera", "alternativa_fuera_de_barrera",
+        "cp03_d1_a2", "cp03_d2_a1", "solo_su_fila_y_columna"])
+def test_pair_notes_alternativa(costes, i, j, esperado):
+    """Cuentan las alternativas de su fila y su columna, dentro de la barrera, con c₂ − c₁ < 1."""
+    assert notas_de(costes, i, j) == esperado
+
+
+@pytest.mark.parametrize("coste, esperado", [
+    (2.5, []),               # igual a k_borde: no basta (c₁ > k_borde)
+    (2.7, [NOTA_BARRERA]),   # como CP-05
+    (3.0, [NOTA_BARRERA]),   # en la propia barrera (como CP-14)
+])
+def test_pair_notes_cerca_de_la_barrera(coste, esperado):
+    """Una pareja con c₁ > k_borde (2,5) es ambigua por estar cerca de la barrera."""
+    assert notas_de([[coste]]) == esperado
+
+
+def test_pair_notes_ais_obsoleto():
+    """Una pareja barata con AIS stale es ambigua (como CP-06)."""
+    assert notas_de([[0.5]], obsoleto=0) == [NOTA_OBSOLETO]
+
+
+def test_pair_notes_solo_mira_su_propio_ais():
+    """Que otro AIS (columna 1, no emparejado aquí) sea stale no afecta a la pareja."""
+    assert notas_de([[0.5, 9.0]], obsoleto=1) == []
+
+
+def test_pair_notes_varios_motivos_en_orden():
+    """Si se cumplen los tres criterios, salen los tres en orden: alternativa, barrera, obsoleto."""
+    assert notas_de([[2.7, 3.0]], obsoleto=0) == [NOTA_ALTERNATIVA, NOTA_BARRERA, NOTA_OBSOLETO]
+
+
+@pytest.mark.parametrize("costes, esperado", [
+    ([[1.0, 1.0]], []),                   # empate: 0 < 0 es falso
+    ([[1.0, 0.5]], [NOTA_ALTERNATIVA]),   # más barata: −0,5 < 0 (regla con signo)
+])
+def test_pair_notes_delta_cero(costes, esperado):
+    """Con delta_ambiguedad = 0 solo cuentan las alternativas estrictamente más baratas."""
+    assert notas_de(costes, config=replace(CONFIG, delta_ambiguedad=0.0)) == esperado
+
+
+def test_pair_notes_k_borde_igual_a_k_gate():
+    """Con k_borde = k_gate el criterio de barrera queda desactivado (c₁ ≤ k_gate siempre)."""
+    assert notas_de([[3.0]], config=replace(CONFIG, k_borde=3.0)) == []
 
 
 # --- Casos de prueba ---------------------------------------------------------------
