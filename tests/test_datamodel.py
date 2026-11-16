@@ -8,7 +8,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tfg_uas_ais.datamodel import AISMessage, AISPosition, GeoDetection
+from tfg_uas_ais.datamodel import (
+    AISMessage,
+    AISPosition,
+    Candidate,
+    CorrelationResult,
+    Footprint,
+    GeoDetection,
+)
 
 NAN = float("nan")
 INF = float("inf")
@@ -178,3 +185,189 @@ def test_inmutable(objeto):
     """Modificar un campo de un objeto ya creado lanza FrozenInstanceError."""
     with pytest.raises(FrozenInstanceError):
         objeto.x_m = 0.0
+
+
+# --- Huella --------------------------------------------------------------------
+# Huella de referencia de los casos de prueba: x en [−100, 100], y en [−75, 75].
+HUELLA = Footprint(width_m=200.0, height_m=150.0)
+
+
+@pytest.mark.parametrize("campo", ["width_m", "height_m"])
+@pytest.mark.parametrize("valor", [0.0, -1.0, NAN, INF])
+def test_huella_dimension_no_valida(campo, valor):
+    """width_m y height_m deben ser finitos y > 0."""
+    with pytest.raises(ValueError, match=campo):
+        replace(HUELLA, **{campo: valor})
+
+
+@pytest.mark.parametrize("x, y, esperada", [
+    (0.0, 0.0, 75.0),      # centro: el lado más cercano es el de arriba/abajo
+    (90.0, 0.0, 10.0),     # cerca del lado derecho
+    (-90.0, 0.0, 10.0),    # simétrico: cerca del lado izquierdo
+    (0.0, 70.0, 5.0),      # cerca del lado de arriba
+    (0.0, -70.0, 5.0),     # simétrico: cerca del lado de abajo
+    (-95.0, -72.0, 3.0),   # esquina interior: se toma el lado más cercano (3 < 5)
+    (100.0, 0.0, 0.0),     # sobre el borde: distancia 0
+    (100.0, 75.0, 0.0),    # sobre la esquina
+])
+def test_huella_distancia_al_borde(x, y, esperada):
+    """distance_to_edge_m es la distancia al lado más cercano de la huella."""
+    assert HUELLA.distance_to_edge_m(x, y) == pytest.approx(esperada)
+
+
+@pytest.mark.parametrize("x, y", [
+    (100.1, 0.0),   # justo fuera por la derecha
+    (0.0, -75.1),   # justo fuera por abajo
+    (150.0, 0.0),   # claramente fuera
+    (NAN, 0.0),     # NaN no está dentro de la huella
+])
+def test_huella_distancia_punto_fuera(x, y):
+    """Con un punto fuera de la huella, distance_to_edge_m lanza ValueError."""
+    with pytest.raises(ValueError, match="distance_to_edge_m"):
+        HUELLA.distance_to_edge_m(x, y)
+
+
+def test_huella_inmutable():
+    """La huella no se puede modificar una vez creada."""
+    with pytest.raises(FrozenInstanceError):
+        HUELLA.width_m = 1.0
+
+
+# --- Candidate -----------------------------------------------------------------
+
+
+def test_candidate_valido():
+    """Un candidato con solo detección, o con solo AIS, se crea; coste 0 incluido."""
+    con_deteccion = Candidate(detection=DETECCION, ais=None, normalized_cost=0.0)
+    con_ais = Candidate(detection=None, ais=POSICION, normalized_cost=1.5)
+    assert con_deteccion.detection == DETECCION
+    assert con_ais.ais == POSICION
+
+
+@pytest.mark.parametrize("detection, ais", [
+    (None, None),             # ninguno
+    (DETECCION, POSICION),    # los dos
+])
+def test_candidate_sin_exactamente_uno(detection, ais):
+    """Un candidato debe tener exactamente uno de detection o ais."""
+    with pytest.raises(ValueError, match="exactamente uno"):
+        Candidate(detection=detection, ais=ais, normalized_cost=1.0)
+
+
+@pytest.mark.parametrize("valor", [-0.1, NAN, INF, -INF])
+def test_candidate_coste_no_valido(valor):
+    """normalized_cost debe ser finito y >= 0."""
+    with pytest.raises(ValueError, match="normalized_cost"):
+        Candidate(detection=DETECCION, ais=None, normalized_cost=valor)
+
+
+# --- CorrelationResult -----------------------------------------------------------
+# Un resultado válido de cada categoría. Los tests de validación parten de
+# ellos y cambian un campo con replace(), igual que con las clases anteriores.
+
+CANDIDATO = Candidate(detection=None, ais=POSICION, normalized_cost=2.0)
+
+COMPATIBLE = CorrelationResult(
+    category="compatible", detection=DETECCION, ais=POSICION,
+    distance_m=5.0, normalized_cost=0.5, candidates=(CANDIDATO,),
+)
+AMBIGUA = CorrelationResult(
+    category="ambigua", detection=DETECCION, ais=POSICION,
+    distance_m=27.0, normalized_cost=2.7, note="cerca de la barrera",
+)
+DETECCION_SIN_AIS = CorrelationResult(
+    category="deteccion_sin_ais", detection=DETECCION, ais=None,
+    distance_m=None, normalized_cost=None,
+)
+AIS_SIN_DETECCION = CorrelationResult(
+    category="ais_sin_deteccion", detection=None, ais=POSICION,
+    distance_m=None, normalized_cost=None, note="AIS obsoleto",
+)
+PAREJAS = [COMPATIBLE, AMBIGUA]
+SIN_PAREJA = [DETECCION_SIN_AIS, AIS_SIN_DETECCION]
+
+
+def test_resultados_validos():
+    """Un resultado de cada categoría se crea con los campos que le corresponden."""
+    assert COMPATIBLE.candidates == (CANDIDATO,)
+    assert COMPATIBLE.note == ""  # valor por defecto
+    assert AMBIGUA.note == "cerca de la barrera"
+    assert DETECCION_SIN_AIS.candidates == ()  # valor por defecto
+    assert AIS_SIN_DETECCION.ais == POSICION
+
+
+def test_pareja_admite_coste_y_distancia_cero():
+    """Distancia y coste 0 son válidos (detección y AIS en el mismo punto)."""
+    replace(COMPATIBLE, distance_m=0.0, normalized_cost=0.0)
+
+
+@pytest.mark.parametrize("valor", ["otra", "", "Compatible"])
+def test_resultado_categoria_no_valida(valor):
+    """category debe ser una de las cuatro categorías (se distinguen mayúsculas)."""
+    with pytest.raises(ValueError, match="category"):
+        replace(COMPATIBLE, category=valor)
+
+
+@pytest.mark.parametrize("valor", [[CANDIDATO], (CANDIDATO, "no es un Candidate")])
+def test_resultado_candidates_no_valido(valor):
+    """candidates debe ser una tupla (no una lista) y solo de Candidate."""
+    with pytest.raises(ValueError, match="candidates"):
+        replace(COMPATIBLE, candidates=valor)
+
+
+@pytest.mark.parametrize("resultado", PAREJAS)
+@pytest.mark.parametrize("campo", ["detection", "ais"])
+def test_pareja_sin_detection_o_ais(resultado, campo):
+    """compatible y ambigua necesitan detección y AIS."""
+    with pytest.raises(ValueError, match="obligatorios"):
+        replace(resultado, **{campo: None})
+
+
+@pytest.mark.parametrize("resultado", PAREJAS)
+@pytest.mark.parametrize("campo", ["distance_m", "normalized_cost"])
+@pytest.mark.parametrize("valor", [None, -0.1, NAN, INF, -INF])
+def test_pareja_medida_no_valida(resultado, campo, valor):
+    """En una pareja, distance_m y normalized_cost deben existir y ser finitos y >= 0."""
+    with pytest.raises(ValueError, match=campo):
+        replace(resultado, **{campo: valor})
+
+
+def test_ambigua_sin_nota():
+    """Una pareja ambigua debe llevar el motivo en note."""
+    with pytest.raises(ValueError, match="note"):
+        replace(AMBIGUA, note="")
+
+
+@pytest.mark.parametrize("cambios", [
+    {"ais": POSICION},   # sobra el AIS
+    {"detection": None},  # falta la detección
+])
+def test_deteccion_sin_ais_campos_incorrectos(cambios):
+    """deteccion_sin_ais lleva solo la detección."""
+    with pytest.raises(ValueError, match="deteccion_sin_ais"):
+        replace(DETECCION_SIN_AIS, **cambios)
+
+
+@pytest.mark.parametrize("cambios", [
+    {"detection": DETECCION},  # sobra la detección
+    {"ais": None},             # falta el AIS
+])
+def test_ais_sin_deteccion_campos_incorrectos(cambios):
+    """ais_sin_deteccion lleva solo el AIS."""
+    with pytest.raises(ValueError, match="ais_sin_deteccion"):
+        replace(AIS_SIN_DETECCION, **cambios)
+
+
+@pytest.mark.parametrize("resultado", SIN_PAREJA)
+@pytest.mark.parametrize("campo", ["distance_m", "normalized_cost"])
+def test_sin_pareja_con_medida(resultado, campo):
+    """Sin pareja no hay distancia ni coste: deben ser None (también 0 se rechaza)."""
+    with pytest.raises(ValueError, match=campo):
+        replace(resultado, **{campo: 0.0})
+
+
+@pytest.mark.parametrize("resultado", PAREJAS + SIN_PAREJA)
+def test_resultado_inmutable(resultado):
+    """Un resultado no se puede modificar una vez creado."""
+    with pytest.raises(FrozenInstanceError):
+        resultado.note = "otra cosa"

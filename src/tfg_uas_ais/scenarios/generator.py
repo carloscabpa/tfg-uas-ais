@@ -34,7 +34,9 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-from tfg_uas_ais.datamodel import AISMessage, GeoDetection
+# Footprint se define en datamodel (la usa también la correlación); al
+# importarla aquí sigue disponible como tfg_uas_ais.scenarios.generator.Footprint.
+from tfg_uas_ais.datamodel import AISMessage, Footprint, GeoDetection
 from tfg_uas_ais.kinematics import velocity_components, wrap_cog_deg
 
 # Prefijo MID de España en los MMSI (Maritime Identification Digits).
@@ -170,18 +172,6 @@ class Vessel:
             _exigir(self.mmsi is None and self.ais_class is None,
                     f"un barco sin AIS no puede tener mmsi ni ais_class "
                     f"(vessel_id={self.vessel_id})")
-
-
-@dataclass(frozen=True)
-class Footprint:
-    """Huella de la cámara: rectángulo centrado en el origen (simplificación cenital)."""
-
-    width_m: float  # m, ancho (eje este)
-    height_m: float  # m, alto (eje norte)
-
-    def contains(self, x_m: float, y_m: float) -> bool:
-        """Devuelve True si el punto (x_m, y_m) está dentro de la huella o en su borde."""
-        return abs(x_m) <= self.width_m / 2 and abs(y_m) <= self.height_m / 2
 
 
 def footprint_from_config(config: ScenarioConfig) -> Footprint:
