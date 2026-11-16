@@ -1,9 +1,9 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Casos de prueba de la correlación (CP-01 a CP-18, validados por el autor el 16/11).
+"""Tests de la correlación: cada paso por separado y los casos CP-01 a CP-18.
 
-Datos comunes a todos los casos:
+Los casos CP-01 a CP-18 los validó el autor el 16/11. Datos comunes a todos:
 
 - Huella de 200 × 150 m centrada en el origen: x en [−100, 100], y en [−75, 75].
 - «Duda combinada 10 m»: σ de la detección 6 m y σ del AIS 8 m, porque
@@ -18,6 +18,7 @@ import math
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import pytest
 
 from tfg_uas_ais.correlation.correlate import (
@@ -29,6 +30,7 @@ from tfg_uas_ais.correlation.correlate import (
     SEPARADOR_NOTAS,
     CorrelationConfig,
     correlate,
+    cost_matrix,
 )
 from tfg_uas_ais.datamodel import AISPosition, Footprint, GeoDetection
 
@@ -110,6 +112,52 @@ def motivos(nota):
 def ids_candidatos(resultado):
     """Identificadores de los candidatos, en su orden: det_id o mmsi."""
     return [c.detection.det_id if c.detection else c.ais.mmsi for c in resultado.candidates]
+
+
+# --- Paso 1: matriz de costes --------------------------------------------------------
+
+
+def test_cost_matrix_valores_y_orden():
+    """Fila i = detección i, columna j = AIS j; con duda 10, coste = distancia / 10.
+
+    Se usan 2 detecciones y 3 AIS (matriz no cuadrada) para que una matriz
+    traspuesta o con filas y columnas cambiadas no pase el test.
+    """
+    detecciones = [det("D1", 0, 0, SIGMA_DET), det("D2", 10, 0, SIGMA_DET)]
+    posiciones = [ais(A1, 0, 0, SIGMA_AIS), ais(A2, 30, 40, SIGMA_AIS),
+                  ais(224000003, 10, 0, SIGMA_AIS)]
+
+    costes = cost_matrix(detecciones, posiciones)
+
+    esperado = np.array([
+        [0.0, 5.0, 1.0],                     # D1: 0 m, 50 m (30-40-50), 10 m
+        [1.0, math.sqrt(20**2 + 40**2) / 10, 0.0],  # D2: 10 m, ≈44,7 m, 0 m
+    ])
+    assert costes.shape == (2, 3)
+    np.testing.assert_allclose(costes, esperado)
+
+
+def test_cost_matrix_combina_las_sigmas_en_cuadratura():
+    """σ_det 3 y σ_ais 4 dan una duda de 5 (no 7, la suma, ni 3 o 4 por separado).
+
+    A 10 m de distancia el coste debe ser 10 / 5 = 2,0.
+    """
+    costes = cost_matrix([det("D1", 0, 0, 3)], [ais(A1, 6, 8, 4)])  # 6-8-10
+    assert costes[0, 0] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("n, m", [(0, 2), (2, 0), (0, 0)])
+def test_cost_matrix_listas_vacias(n, m):
+    """Con una lista vacía, la matriz conserva su forma (n, m) con 0 filas o columnas."""
+    detecciones = [det(f"D{i}", 10 * i, 0, SIGMA_DET) for i in range(n)]
+    posiciones = [ais(A1 + j, 10 * j, 0, SIGMA_AIS) for j in range(m)]
+    assert cost_matrix(detecciones, posiciones).shape == (n, m)
+
+
+def test_cost_matrix_acepta_tuplas():
+    """estimate_positions devuelve una tupla: cost_matrix debe aceptarla igual que una lista."""
+    costes = cost_matrix((det("D1", 0, 0, SIGMA_DET),), (ais(A1, 10, 0, SIGMA_AIS),))
+    assert costes[0, 0] == pytest.approx(1.0)
 
 
 # --- Casos de prueba ---------------------------------------------------------------

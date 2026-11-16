@@ -11,6 +11,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import numpy as np
+
 from tfg_uas_ais.datamodel import AISPosition, CorrelationResult, Footprint, GeoDetection
 
 # --- Notas de los resultados -----------------------------------------------------
@@ -57,6 +59,34 @@ class CorrelationConfig:
         _exigir(math.isfinite(self.k_borde) and 0 < self.k_borde <= self.k_gate,
                 f"k_borde debe ser finito y cumplir 0 < k_borde <= k_gate "
                 f"(recibido: k_borde={self.k_borde}, k_gate={self.k_gate})")
+
+
+def cost_matrix(
+    detections: Sequence[GeoDetection], ais_positions: Sequence[AISPosition]
+) -> np.ndarray:
+    """Matriz de costes normalizados entre cada detección y cada AIS.
+
+    El elemento ``[i, j]`` es el coste entre ``detections[i]`` y
+    ``ais_positions[j]``:
+
+        c = d / √(σ_det² + σ_ais²)
+
+    con ``d`` la distancia euclídea en metros. El coste mide la distancia en
+    «dudas»: cuántas veces cabe la incertidumbre combinada en la separación.
+    Los dos errores son independientes, por eso se combinan en cuadratura.
+
+    Devuelve una matriz de forma (n, m), con n detecciones y m AIS. Si alguna
+    lista está vacía, la matriz tiene 0 filas o 0 columnas (pero conserva la
+    forma, que es lo que necesita el reparto). Como los tipos ya garantizan
+    posiciones finitas y σ > 0, todos los costes son finitos y >= 0.
+    """
+    costes = np.zeros((len(detections), len(ais_positions)))
+    for i, d in enumerate(detections):
+        for j, a in enumerate(ais_positions):
+            distancia_m = math.hypot(d.x_m - a.x_m, d.y_m - a.y_m)
+            duda_m = math.sqrt(d.sigma_m**2 + a.sigma_m**2)
+            costes[i, j] = distancia_m / duda_m
+    return costes
 
 
 def correlate(
