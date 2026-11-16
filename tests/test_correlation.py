@@ -34,6 +34,7 @@ from tfg_uas_ais.correlation.correlate import (
     correlate,
     cost_matrix,
     pair_notes,
+    unpaired_ais_notes,
 )
 from tfg_uas_ais.datamodel import AISPosition, Footprint, GeoDetection
 
@@ -315,6 +316,32 @@ def test_pair_notes_delta_cero(costes, esperado):
 def test_pair_notes_k_borde_igual_a_k_gate():
     """Con k_borde = k_gate el criterio de barrera queda desactivado (c₁ ≤ k_gate siempre)."""
     assert notas_de([[3.0]], config=replace(CONFIG, k_borde=3.0)) == []
+
+
+# --- Paso 4: notas de un AIS sin pareja ----------------------------------------------
+# Huella de los casos: x en [−100, 100], y en [−75, 75].
+
+
+@pytest.mark.parametrize("x, y, sigma, stale, esperado", [
+    (0, 0, 8, False, []),                          # centro, reciente (como CP-08)
+    (0, 0, 8, True, [NOTA_OBSOLETO_SIN_PAREJA]),   # centro, obsoleto
+    (95, 0, 20, False, [NOTA_BORDE]),              # 5 m al borde < σ 20 (CP-11 b)
+    (92, 0, 8, False, []),                         # σ = distancia (8 m): solo toca, sin nota
+    (92, 0, 8.5, False, [NOTA_BORDE]),             # σ apenas mayor que la distancia: cruza
+    (0, 70, 8, False, [NOTA_BORDE]),               # cerca del borde de arriba: 5 m < 8
+    (100, 0, 8, False, [NOTA_BORDE]),              # centro sobre el borde: distancia 0
+    (0, 0, 130, True, [NOTA_OBSOLETO_SIN_PAREJA, NOTA_BORDE]),  # CP-10: los dos, en orden
+], ids=["reciente_en_el_centro", "obsoleto", "cerca_del_borde", "sigma_igual_a_distancia",
+        "sigma_mayor_que_distancia", "cerca_del_borde_norte", "sobre_el_borde", "cp10"])
+def test_unpaired_ais_notes(x, y, sigma, stale, esperado):
+    """Nota de obsoleto si es stale; nota de borde si σ > distancia al borde."""
+    assert unpaired_ais_notes(ais(A1, x, y, sigma, stale=stale), HUELLA) == esperado
+
+
+def test_unpaired_ais_notes_centro_fuera():
+    """Un AIS con el centro fuera no debe llegar aquí: se lanza ValueError."""
+    with pytest.raises(ValueError):
+        unpaired_ais_notes(ais(A1, 105, 0, 20), HUELLA)
 
 
 # --- Casos de prueba ---------------------------------------------------------------

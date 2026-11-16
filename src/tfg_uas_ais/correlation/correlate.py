@@ -169,6 +169,29 @@ def pair_notes(
     return notas
 
 
+def unpaired_ais_notes(ais: AISPosition, footprint: Footprint) -> list[str]:
+    """Notas de un AIS sin pareja con el centro dentro de la huella.
+
+    Comprueba, en este orden:
+
+    1. **Obsoleto** (``NOTA_OBSOLETO_SIN_PAREJA``): el AIS es ``stale``; el
+       barco puede haberse movido y estar ya fuera de la foto.
+    2. **Cerca del borde** (``NOTA_BORDE``): el círculo de radio ``σ_ais``
+       cruza el borde, es decir, ``σ_ais > distancia al borde``. Si el círculo
+       solo toca el borde (σ igual a la distancia) no hay nota.
+
+    Solo admite AIS con el centro dentro de la huella (de los de fuera sin
+    pareja no se informa): con uno de fuera, ``distance_to_edge_m`` lanza
+    ValueError.
+    """
+    notas = []
+    if ais.stale:
+        notas.append(NOTA_OBSOLETO_SIN_PAREJA)
+    if ais.sigma_m > footprint.distance_to_edge_m(ais.x_m, ais.y_m):
+        notas.append(NOTA_BORDE)
+    return notas
+
+
 def correlate(
     detections: Sequence[GeoDetection],
     ais_positions: Sequence[AISPosition],
