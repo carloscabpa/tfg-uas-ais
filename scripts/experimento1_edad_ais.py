@@ -30,6 +30,9 @@ Salidas (en ``runs/experimento1/``, carpeta no versionada):
 - ``resultados.csv``: una fila por (densidad, retraso, semilla, modo).
 - ``resumen.csv``: por (densidad, retraso, modo), media, desviación típica e
   intervalo de confianza del 95 % de cada caso, en % de las detecciones.
+- ``diferencias_pareadas.csv``: por (densidad, retraso) y métrica, diferencia
+  normalizado − fijo escenario a escenario (en puntos de %), con su IC 95 % y
+  si es significativa (el IC no incluye el 0).
 - ``figura_edad_ais_n5`` y ``figura_edad_ais_n20`` (PNG y PDF): una figura de
   2 × 2 paneles por densidad, para la memoria.
 
@@ -81,6 +84,11 @@ GRUPOS = {
 }
 # Qué casos suma cada métrica del resumen: cada caso por separado y los grupos.
 COMPONENTES = {caso: (caso,) for caso in CASOS} | GRUPOS
+
+# Comparación pareada: métricas en las que se calcula, escenario a escenario,
+# la diferencia normalizado − fijo (en puntos porcentuales).
+METRICAS_PAREADAS = ("pareja_correcta", "falsa_alarma", "discrepancia_correcta",
+                     "error_peligroso", "pareja_equivocada")
 
 # Paneles de la figura: (métrica del resumen, título).
 PANELES = (
@@ -209,6 +217,67 @@ def summarize(filas: list[dict]) -> list[dict]:
     return resumen
 
 
+def paired_differences(filas: list[dict]) -> list[dict]:
+    """Diferencia normalizado − fijo, escenario a escenario, por (densidad, retraso).
+
+    Los dos modos se aplican al **mismo** escenario (misma densidad, retraso y
+    semilla), así que se pueden restar sus porcentajes escenario a escenario
+    (comparación pareada). Al restar, la variabilidad propia de cada escenario
+    (cuántos barcos hay, lo cerca que están) se cancela en buena parte, y el
+    intervalo de la diferencia suele ser más estrecho que si se comparasen las
+    dos medias por separado.
+
+    Para cada (densidad, retraso) y cada métrica de ``METRICAS_PAREADAS``
+    devuelve una fila con:
+
+    - ``diferencia_media_pp``: media de las diferencias, en puntos de % (pp);
+      positiva = el modo normalizado da un porcentaje mayor;
+    - ``ic95_pp``: semiancho del IC 95 % de esa media, ``Z_95 · s / √n``, y
+      sus extremos ``ic95_inferior_pp`` e ``ic95_superior_pp``;
+    - ``significativa``: True si el intervalo no incluye el 0.
+
+    Los escenarios sin detecciones se excluyen (no tienen porcentaje).
+    Lanza ValueError si un escenario no tiene exactamente los dos modos.
+    """
+    # 1. Emparejar: (densidad, retraso, semilla) → {modo: fila}.
+    parejas: dict[tuple[int, float, int], dict[str, dict]] = {}
+    for fila in filas:
+        clave = (fila["n_vessels"], fila["retraso_s"], fila["semilla"])
+        parejas.setdefault(clave, {})[fila["modo"]] = fila
+
+    # 2. Agrupar los pares por (densidad, retraso), sin escenarios vacíos.
+    grupos: dict[tuple[int, float], list[dict[str, dict]]] = {}
+    for (n_vessels, retraso_s, semilla), por_modo in parejas.items():
+        if set(por_modo) != {"normalizado", "fijo"}:
+            raise ValueError(f"el escenario (n_vessels={n_vessels}, retraso_s={retraso_s}, "
+                             f"semilla={semilla}) no tiene los dos modos: {sorted(por_modo)}")
+        if por_modo["normalizado"]["n_detecciones"] > 0:
+            grupos.setdefault((n_vessels, retraso_s), []).append(por_modo)
+
+    # 3. Diferencias escenario a escenario, su media y su IC 95 %.
+    diferencias = []
+    for (n_vessels, retraso_s), pares in grupos.items():
+        n = len(pares)
+        for metrica in METRICAS_PAREADAS:
+            valores = [percentage(par["normalizado"], metrica) - percentage(par["fijo"], metrica)
+                       for par in pares]
+            media = float(np.mean(valores))
+            semiancho = Z_95 * float(np.std(valores, ddof=1)) / math.sqrt(n)
+            diferencias.append({
+                "n_vessels": n_vessels,
+                "retraso_s": retraso_s,
+                "metrica": metrica,
+                "n_escenarios": n,
+                "diferencia_media_pp": media,
+                "ic95_pp": semiancho,
+                "ic95_inferior_pp": media - semiancho,
+                "ic95_superior_pp": media + semiancho,
+                # El IC no incluye el 0 si está entero por encima o por debajo.
+                "significativa": media - semiancho > 0 or media + semiancho < 0,
+            })
+    return diferencias
+
+
 # --- Salida ------------------------------------------------------------------------
 
 
@@ -298,12 +367,14 @@ def draw_figure(resumen: list[dict], ruta_sin_extension: Path) -> None:
     figura.text(
         0.01, 0.01,
         f"Barras de error: intervalo de confianza del 95 % de la media "
-        f"({decimal_es(Z_95, 2)} · s / √n, n = {n_escenarios} escenarios con detecciones).",
+        f"({decimal_es(Z_95, 2)} · s / √n, n = {n_escenarios} escenarios con detecciones).\n"
+        f"Las series se desplazan ±{DESPLAZAMIENTO_S['fijo']:.0f} s en horizontal "
+        f"para que no se solapen.",
         fontsize=8, color=COLOR_TEXTO_SECUNDARIO,
     )
     # rect = (izquierda, abajo, derecha, arriba): deja sitio para título,
-    # leyenda y nota al pie.
-    figura.tight_layout(rect=(0, 0.03, 1, 0.935))
+    # leyenda y nota al pie (dos líneas).
+    figura.tight_layout(rect=(0, 0.045, 1, 0.935))
 
     figura.savefig(ruta_sin_extension.with_suffix(".png"), dpi=PPP_PNG)
     figura.savefig(ruta_sin_extension.with_suffix(".pdf"))
@@ -328,9 +399,11 @@ def run_experiment(n_barcos, retrasos_s, semillas, carpeta: Path) -> dict[str, P
     rutas = {
         "resultados": carpeta / "resultados.csv",
         "resumen": carpeta / "resumen.csv",
+        "diferencias": carpeta / "diferencias_pareadas.csv",
     }
     write_csv(rutas["resultados"], filas)
     write_csv(rutas["resumen"], resumen)
+    write_csv(rutas["diferencias"], paired_differences(filas))
 
     for n_vessels in n_barcos:
         base = carpeta / f"figura_edad_ais_n{n_vessels}"

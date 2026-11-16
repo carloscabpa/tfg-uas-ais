@@ -69,13 +69,77 @@ def test_summarize_separa_densidades():
     assert all(linea["n_escenarios"] == 2 for linea in resumen)
 
 
+def fila(semilla, modo, n_detecciones, **recuentos):
+    """Fila de resultados a mano (densidad 5, retraso 0); los casos no dados valen 0."""
+    return {"n_vessels": 5, "retraso_s": 0.0, "semilla": semilla, "modo": modo,
+            "n_detecciones": n_detecciones, **{caso: 0 for caso in CASOS}, **recuentos}
+
+
+def test_paired_differences_a_mano():
+    """Diferencias normalizado − fijo por escenario, su media, IC 95 % y significación.
+
+    Escenario 0 (2 detecciones):
+      normalizado: 2 aciertos                     → pareja correcta 100 %, falsa alarma 0 %
+      fijo: 1 acierto y 1 falsa alarma            → pareja correcta  50 %, falsa alarma 50 %
+    Escenario 1 (4 detecciones):
+      normalizado: 2 aciertos, 1 error peligroso, 1 discrepancia correcta
+                                                  → pareja correcta 50 %, error peligroso 25 %
+      fijo: 2 aciertos, 1 falsa alarma, 1 discrepancia correcta
+                                                  → pareja correcta 50 %, falsa alarma 25 %
+    Escenario 2: sin detecciones, se excluye.
+    """
+    filas = [
+        fila(0, "normalizado", 2, acierto=2),
+        fila(0, "fijo", 2, acierto=1, falsa_alarma=1),
+        fila(1, "normalizado", 4, acierto=2, error_peligroso=1, discrepancia_correcta=1),
+        fila(1, "fijo", 4, acierto=2, falsa_alarma=1, discrepancia_correcta=1),
+        fila(2, "normalizado", 0),
+        fila(2, "fijo", 0),
+    ]
+    por_metrica = {d["metrica"]: d for d in experimento1.paired_differences(filas)}
+    assert list(por_metrica) == list(experimento1.METRICAS_PAREADAS)
+    assert all(d["n_escenarios"] == 2 for d in por_metrica.values())
+
+    # Falsa alarma: diferencias −50 y −25 → media −37,5; s = √(2 · 12,5²);
+    # IC = 1,96 · s / √2 = 1,96 · 12,5 = 24,5 → [−62, −13]: no incluye el 0.
+    falsa = por_metrica["falsa_alarma"]
+    assert falsa["diferencia_media_pp"] == pytest.approx(-37.5)
+    assert falsa["ic95_pp"] == pytest.approx(24.5)
+    assert falsa["ic95_superior_pp"] == pytest.approx(-13.0)
+    assert falsa["significativa"] is True
+
+    # Pareja correcta: diferencias +50 y 0 → media 25; IC = 1,96 · 25 = 49 →
+    # [−24, 74]: incluye el 0 aunque la media no sea 0.
+    correcta = por_metrica["pareja_correcta"]
+    assert correcta["diferencia_media_pp"] == pytest.approx(25.0)
+    assert correcta["ic95_pp"] == pytest.approx(49.0)
+    assert correcta["significativa"] is False
+
+    # Error peligroso (y pareja equivocada, que lo incluye): diferencias 0 y +25.
+    for metrica in ("error_peligroso", "pareja_equivocada"):
+        assert por_metrica[metrica]["diferencia_media_pp"] == pytest.approx(12.5)
+        assert por_metrica[metrica]["significativa"] is False
+
+    # Discrepancia correcta: 0 y 0 → diferencia nula, IC de ancho 0.
+    nula = por_metrica["discrepancia_correcta"]
+    assert nula["diferencia_media_pp"] == 0.0
+    assert nula["ic95_pp"] == 0.0
+    assert nula["significativa"] is False
+
+
+def test_paired_differences_falta_un_modo():
+    """Si un escenario no tiene los dos modos, no se puede emparejar: ValueError."""
+    with pytest.raises(ValueError, match="no tiene los dos modos"):
+        experimento1.paired_differences([fila(0, "normalizado", 2, acierto=2)])
+
+
 def test_run_experiment_pequeno(tmp_path):
     """Con 2 densidades, 2 retrasos y 2 semillas se crean los ficheros y los recuentos cuadran."""
     n_barcos, retrasos, semillas = (5, 20), (0.0, 60.0), (0, 1)
     rutas = experimento1.run_experiment(n_barcos, retrasos, semillas, tmp_path)
 
-    # CSV y una figura (PNG y PDF) por densidad.
-    assert len(rutas) == 2 + 2 * len(n_barcos)
+    # Tres CSV y una figura (PNG y PDF) por densidad.
+    assert len(rutas) == 3 + 2 * len(n_barcos)
     assert rutas["figura_n5_png"].name == "figura_edad_ais_n5.png"
     assert rutas["figura_n20_pdf"].name == "figura_edad_ais_n20.pdf"
     for ruta in rutas.values():
@@ -100,3 +164,8 @@ def test_run_experiment_pequeno(tmp_path):
     for columna in ("n_vessels", "n_escenarios", "media_detecciones_por_foto",
                     "discrepancia_correcta_media_pct", "acierto_ic95_pct"):
         assert columna in resumen[0]
+
+    # Diferencias pareadas: una fila por densidad, retraso y métrica.
+    diferencias = leer_csv(rutas["diferencias"])
+    assert len(diferencias) == (len(n_barcos) * len(retrasos)
+                                * len(experimento1.METRICAS_PAREADAS))
