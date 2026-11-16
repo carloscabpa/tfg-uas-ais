@@ -160,6 +160,13 @@ def test_cost_matrix_listas_vacias(n, m):
     assert cost_matrix(detecciones, posiciones).shape == (n, m)
 
 
+def test_cost_matrix_escala_fija_ignora_las_sigmas():
+    """Con fixed_scale_m = 10, a 10 m el coste es 1,0 (con σ 3 y 4 sería 2,0)."""
+    detecciones, posiciones = [det("D1", 0, 0, 3)], [ais(A1, 6, 8, 4)]  # 6-8-10
+    assert cost_matrix(detecciones, posiciones)[0, 0] == pytest.approx(2.0)
+    assert cost_matrix(detecciones, posiciones, fixed_scale_m=10.0)[0, 0] == pytest.approx(1.0)
+
+
 def test_cost_matrix_acepta_tuplas():
     """estimate_positions devuelve una tupla: cost_matrix debe aceptarla igual que una lista."""
     costes = cost_matrix((det("D1", 0, 0, SIGMA_DET),), (ais(A1, 10, 0, SIGMA_AIS),))
@@ -435,6 +442,30 @@ def test_correlate_repetidos_dice_cual(detecciones, posiciones, mensaje):
     """El mensaje de error nombra el campo y el valor repetido."""
     with pytest.raises(ValueError, match=mensaje):
         correlar(detecciones, posiciones)
+
+
+def test_correlate_umbral_fijo_excluye_ais_obsoleto_lejano():
+    """Modo de umbral fijo (subpaso e): un AIS obsoleto con σ grande a 40 m.
+
+    D(0,0) σ6 y A(40,0) σ50, 240 s, stale.
+    - Coste normalizado: 40 / √(6² + 50²) ≈ 0,79 → pareja (ambigua por obsoleta).
+    - Umbral fijo de 10 m: 40 / 10 = 4,0 > 3 → ya no es candidato; quedan los
+      dos sin pareja (el AIS tiene el centro dentro de la huella).
+    """
+    d = det("D1", 0, 0, SIGMA_DET)
+    a = ais(A1, 40, 0, 50, age_s=240, stale=True)
+
+    normalizado = correlar([d], [a])
+    assert resumen(normalizado) == Counter([("ambigua", "D1", A1)])
+    assert motivos(normalizado[0].note) == {NOTA_OBSOLETO}
+
+    fijo = correlate([d], [a], HUELLA, replace(CONFIG, fixed_scale_m=10.0))
+    assert resumen(fijo) == Counter([
+        ("deteccion_sin_ais", "D1", None),
+        ("ais_sin_deteccion", None, A1),
+    ])
+    assert buscar(fijo, "D1", None).candidates == ()  # fuera de la barrera: no es candidato
+    assert motivos(buscar(fijo, None, A1).note) == {NOTA_OBSOLETO_SIN_PAREJA}
 
 
 # --- Casos de prueba ---------------------------------------------------------------

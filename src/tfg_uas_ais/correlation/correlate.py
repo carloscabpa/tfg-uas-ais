@@ -69,11 +69,19 @@ class CorrelationConfig:
       la evaluación, contando «ambigua» como «compatible».
     - ``k_borde``: una pareja con ``c₁ > k_borde`` está cerca de la barrera y es
       ambigua. Con ``k_borde = k_gate`` este criterio queda desactivado.
+    - ``fixed_scale_m``: modo de **umbral fijo**, para la comparativa del
+      experimento 1. Con None (por defecto) el coste es el normalizado,
+      ``d / √(σ_det² + σ_ais²)``. Con un valor en metros, el coste es
+      ``d / fixed_scale_m``: equivale a una barrera fija de
+      ``k_gate · fixed_scale_m`` metros, igual para todos los AIS sin importar
+      su edad ni su σ. Los demás criterios (alternativa, borde de la barrera,
+      AIS obsoleto) se aplican igual sobre ese coste.
     """
 
     k_gate: float = 3.0
     delta_ambiguedad: float = 1.0
     k_borde: float = 2.5
+    fixed_scale_m: float | None = None  # m; None = coste normalizado por σ
 
     def __post_init__(self) -> None:
         # Las condiciones incluyen math.isfinite para rechazar NaN e infinitos.
@@ -84,10 +92,16 @@ class CorrelationConfig:
         _exigir(math.isfinite(self.k_borde) and 0 < self.k_borde <= self.k_gate,
                 f"k_borde debe ser finito y cumplir 0 < k_borde <= k_gate "
                 f"(recibido: k_borde={self.k_borde}, k_gate={self.k_gate})")
+        if self.fixed_scale_m is not None:
+            _exigir(math.isfinite(self.fixed_scale_m) and self.fixed_scale_m > 0,
+                    f"fixed_scale_m debe ser None o finito y > 0 m "
+                    f"(recibido: {self.fixed_scale_m})")
 
 
 def cost_matrix(
-    detections: Sequence[GeoDetection], ais_positions: Sequence[AISPosition]
+    detections: Sequence[GeoDetection],
+    ais_positions: Sequence[AISPosition],
+    fixed_scale_m: float | None = None,
 ) -> np.ndarray:
     """Matriz de costes normalizados entre cada detección y cada AIS.
 
@@ -100,6 +114,9 @@ def cost_matrix(
     «dudas»: cuántas veces cabe la incertidumbre combinada en la separación.
     Los dos errores son independientes, por eso se combinan en cuadratura.
 
+    Con ``fixed_scale_m`` (modo de umbral fijo, ver ``CorrelationConfig``) el
+    coste es ``d / fixed_scale_m`` y las σ no se usan.
+
     Devuelve una matriz de forma (n, m), con n detecciones y m AIS. Si alguna
     lista está vacía, la matriz tiene 0 filas o 0 columnas (pero conserva la
     forma, que es lo que necesita el reparto). Como los tipos ya garantizan
@@ -108,8 +125,11 @@ def cost_matrix(
     costes = np.zeros((len(detections), len(ais_positions)))
     for i, d in enumerate(detections):
         for j, a in enumerate(ais_positions):
-            duda_m = math.sqrt(d.sigma_m**2 + a.sigma_m**2)
-            costes[i, j] = _distancia_m(d, a) / duda_m
+            if fixed_scale_m is None:
+                escala_m = math.sqrt(d.sigma_m**2 + a.sigma_m**2)  # duda combinada
+            else:
+                escala_m = fixed_scale_m  # la misma escala para todos los pares
+            costes[i, j] = _distancia_m(d, a) / escala_m
     return costes
 
 
@@ -238,7 +258,7 @@ def correlate(
     detections = sorted(detections, key=lambda d: d.det_id)
     ais_positions = sorted(ais_positions, key=lambda a: a.mmsi)
 
-    costs = cost_matrix(detections, ais_positions)
+    costs = cost_matrix(detections, ais_positions, config.fixed_scale_m)
     parejas = assign(costs, config.k_gate)
 
     resultados = []

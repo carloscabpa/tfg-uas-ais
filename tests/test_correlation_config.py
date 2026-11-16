@@ -20,9 +20,11 @@ def test_valores_por_defecto():
     assert CONFIG.k_gate == 3.0
     assert CONFIG.delta_ambiguedad == 1.0
     assert CONFIG.k_borde == 2.5
+    assert CONFIG.fixed_scale_m is None  # por defecto, coste normalizado por σ
 
 
 @pytest.mark.parametrize("cambios", [
+    {"fixed_scale_m": 10.0},    # modo de umbral fijo
     {"delta_ambiguedad": 0.0},  # solo cuentan las alternativas más baratas
     {"k_borde": 3.0},           # k_borde = k_gate: desactiva el criterio de barrera
     {"k_gate": 0.1, "k_borde": 0.1},  # valores pequeños pero válidos
@@ -51,6 +53,13 @@ def test_k_borde_no_valido(valor):
     """k_borde debe ser finito y cumplir 0 < k_borde <= k_gate (3,0 por defecto)."""
     with pytest.raises(ValueError, match="k_borde"):
         replace(CONFIG, k_borde=valor)
+
+
+@pytest.mark.parametrize("valor", [0.0, -10.0, NAN, INF])
+def test_fixed_scale_m_no_valida(valor):
+    """fixed_scale_m debe ser None o finita y > 0 (con 0 se dividiría entre cero)."""
+    with pytest.raises(ValueError, match="fixed_scale_m"):
+        replace(CONFIG, fixed_scale_m=valor)
 
 
 def test_k_gate_menor_que_k_borde():
