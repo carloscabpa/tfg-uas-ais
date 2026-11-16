@@ -29,6 +29,7 @@ from tfg_uas_ais.correlation.correlate import (
     NOTA_OBSOLETO_SIN_PAREJA,
     SEPARADOR_NOTAS,
     CorrelationConfig,
+    assign,
     correlate,
     cost_matrix,
 )
@@ -158,6 +159,78 @@ def test_cost_matrix_acepta_tuplas():
     """estimate_positions devuelve una tupla: cost_matrix debe aceptarla igual que una lista."""
     costes = cost_matrix((det("D1", 0, 0, SIGMA_DET),), (ais(A1, 10, 0, SIGMA_AIS),))
     assert costes[0, 0] == pytest.approx(1.0)
+
+
+# --- Paso 2: reparto con barrera -----------------------------------------------------
+K_GATE = CONFIG.k_gate  # 3,0
+
+
+@pytest.mark.parametrize("coste, esperado", [
+    (0.5, [(0, 0)]),   # dentro de la barrera
+    (3.0, [(0, 0)]),   # justo en la barrera: válido (solo se excluye c > k_gate)
+    (3.01, []),        # justo fuera: la pareja forzada se deshace
+    (7.1, []),         # muy fuera (como CP-02)
+])
+def test_assign_un_par(coste, esperado):
+    """Con un solo par, se empareja si y solo si c <= k_gate."""
+    assert assign(np.array([[coste]]), K_GATE) == esperado
+
+
+def test_assign_reparto_global_no_voraz():
+    """Matriz de CP-03: el par más barato (0,0) no entra en el reparto óptimo.
+
+    Un reparto voraz cogería (0,0) con coste 1,0 y dejaría la fila 1 sin
+    pareja válida (3,2 > 3). El óptimo es (0,1) + (1,0), con coste 2,3.
+    """
+    costes = np.array([[1.0, 1.2],
+                       [1.1, 3.2]])
+    assert assign(costes, K_GATE) == [(0, 1), (1, 0)]
+
+
+def test_assign_maximiza_primero_las_parejas_validas():
+    """Dos parejas válidas valen más que una sola más barata.
+
+    Con los costes tal cual, la diagonal suma 4,0 y la cruzada 5,8: SciPy
+    elegiría la diagonal, y al deshacer (1,1) (4,0 > 3) quedaría una sola
+    pareja. Con el coste prohibido, la diagonal pasa a costar 1e6 y gana la
+    cruzada, con dos parejas válidas. Este test falla si se le pasan a SciPy
+    los costes sin el coste prohibido.
+    """
+    costes = np.array([[0.0, 2.9],
+                       [2.9, 4.0]])
+    assert assign(costes, K_GATE) == [(0, 1), (1, 0)]
+
+
+def test_assign_ninguna_pareja_valida():
+    """Si todos los pares están fuera de la barrera, no hay ninguna pareja."""
+    costes = np.array([[5.0, 6.0],
+                       [7.0, 8.0]])
+    assert assign(costes, K_GATE) == []
+
+
+@pytest.mark.parametrize("costes, esperado", [
+    (np.array([[5.0, 0.5, 2.0]]), [(0, 1)]),        # 1 detección, 3 AIS
+    (np.array([[5.0], [0.5], [2.0]]), [(1, 0)]),    # 3 detecciones, 1 AIS
+])
+def test_assign_matriz_no_cuadrada(costes, esperado):
+    """Con más AIS que detecciones (o al revés) se elige el par más barato."""
+    assert assign(costes, K_GATE) == esperado
+
+
+@pytest.mark.parametrize("forma", [(0, 2), (2, 0), (0, 0)])
+def test_assign_matriz_vacia(forma):
+    """Sin detecciones o sin AIS, no hay parejas (y no se lanza ningún error)."""
+    assert assign(np.zeros(forma), K_GATE) == []
+
+
+def test_assign_devuelve_enteros_de_python_ordenados_por_fila():
+    """Las parejas son tuplas de int (no enteros de NumPy), ordenadas por fila."""
+    costes = np.array([[9.0, 0.1, 9.0],
+                       [0.2, 9.0, 9.0],
+                       [9.0, 9.0, 0.3]])
+    parejas = assign(costes, K_GATE)
+    assert parejas == [(0, 1), (1, 0), (2, 2)]
+    assert all(type(i) is int and type(j) is int for i, j in parejas)
 
 
 # --- Casos de prueba ---------------------------------------------------------------

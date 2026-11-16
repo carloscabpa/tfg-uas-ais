@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from tfg_uas_ais.datamodel import AISPosition, CorrelationResult, Footprint, GeoDetection
 
@@ -26,6 +27,11 @@ NOTA_OBSOLETO = "AIS obsoleto"
 NOTA_OBSOLETO_SIN_PAREJA = "AIS obsoleto; el barco puede haber salido de la foto"
 NOTA_BORDE = "cerca del borde de la foto"
 SEPARADOR_NOTAS = " | "
+
+# Coste que recibe en el reparto un par fuera de la barrera. Es grande pero
+# finito: con «inf», linear_sum_assignment lanza ValueError si no existe una
+# asignación completa con pares válidos. Ver la explicación en assign().
+COSTE_PROHIBIDO = 1e6
 
 
 def _exigir(condicion: bool, mensaje: str) -> None:
@@ -87,6 +93,40 @@ def cost_matrix(
             duda_m = math.sqrt(d.sigma_m**2 + a.sigma_m**2)
             costes[i, j] = distancia_m / duda_m
     return costes
+
+
+def assign(costs: np.ndarray, k_gate: float) -> list[tuple[int, int]]:
+    """Reparto óptimo uno a uno entre detecciones (filas) y AIS (columnas).
+
+    Pasos:
+
+    1. Los pares fuera de la barrera (``c > k_gate``) reciben ``COSTE_PROHIBIDO``.
+       Un par con ``c = k_gate`` es válido.
+    2. ``linear_sum_assignment`` (SciPy, equivalente al algoritmo húngaro)
+       busca el reparto de coste total mínimo. Admite matrices no cuadradas
+       (empareja min(n, m) filas) y vacías.
+    3. SciPy empareja todo lo que puede, aunque sea con coste prohibido. Esas
+       parejas forzadas (``c > k_gate``) se deshacen: sus dos miembros quedan
+       sin pareja.
+
+    Por qué ``COSTE_PROHIBIDO`` hace que se maximice primero el número de
+    parejas válidas: SciPy siempre forma min(n, m) parejas, así que cada pareja
+    válida de más es una prohibida de menos y ahorra 1e6. La suma de todas
+    las parejas válidas no puede pasar de min(n, m) · k_gate (p. ej. 30 con 10
+    barcos), muy por debajo de 1e6; por tanto, nunca compensa cambiar una
+    pareja válida por otra prohibida para bajar el coste del resto. Entre
+    repartos con el mismo número de parejas válidas, gana el de menor coste.
+
+    Devuelve las parejas ``(i, j)`` válidas, ordenadas por fila ``i``.
+    """
+    matriz = np.where(costs <= k_gate, costs, COSTE_PROHIBIDO)
+    filas, columnas = linear_sum_assignment(matriz)
+    parejas = []
+    for i, j in zip(filas, columnas):
+        if costs[i, j] <= k_gate:  # se deshacen las parejas forzadas
+            # int() convierte el entero de NumPy en un int normal de Python.
+            parejas.append((int(i), int(j)))
+    return parejas
 
 
 def correlate(
