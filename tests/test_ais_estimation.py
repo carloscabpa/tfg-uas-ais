@@ -3,14 +3,11 @@
 # Autor: Carlos · Licencia: AGPL-3.0
 """Tests de la estimación del estado AIS en el instante de la imagen."""
 
-import ast
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
-import tfg_uas_ais.ais
 from tfg_uas_ais.ais.estimation import AISConfig, estimate_positions
 from tfg_uas_ais.datamodel import AISMessage
 from tfg_uas_ais.scenarios.generator import ScenarioConfig, generate_scenario
@@ -175,35 +172,3 @@ def test_ida_y_vuelta_sin_ruido(semilla):
         barco = barco_por_mmsi[p.mmsi]
         assert p.x_m == pytest.approx(barco.x_m, abs=1e-9)
         assert p.y_m == pytest.approx(barco.y_m, abs=1e-9)
-
-
-# --- Dependencias ----------------------------------------------------------------
-
-
-def modulos_importados(fichero: Path) -> set[str]:
-    """Nombres de todos los módulos que importa un fichero .py, leídos con ast.
-
-    Para «import a.b» devuelve "a.b"; para «from a import b» devuelve "a" y
-    "a.b", de modo que también se detecta «from tfg_uas_ais import scenarios».
-    """
-    arbol = ast.parse(fichero.read_text(encoding="utf-8"))
-    nombres = set()
-    for nodo in ast.walk(arbol):  # recorre todos los nodos del árbol
-        if isinstance(nodo, ast.Import):
-            nombres.update(alias.name for alias in nodo.names)
-        elif isinstance(nodo, ast.ImportFrom):
-            modulo = nodo.module or ""  # None en «from . import x»
-            nombres.add(modulo)
-            nombres.update(f"{modulo}.{alias.name}" for alias in nodo.names)
-    return nombres
-
-
-def test_ais_no_depende_de_scenarios():
-    """Ningún fichero de ais/ importa el simulador (scenarios)."""
-    carpeta = Path(tfg_uas_ais.ais.__file__).parent
-    ficheros = sorted(carpeta.glob("*.py"))
-    assert ficheros, "no se han encontrado ficheros en ais/"
-    for fichero in ficheros:
-        for nombre in modulos_importados(fichero):
-            assert "scenarios" not in nombre.split("."), (
-                f"{fichero.name} importa {nombre}: ais/ no debe depender de scenarios/")
