@@ -55,26 +55,31 @@ CADA_CUANTAS_IMAGENES_INFORMAR = 100
 def inferir(modelo, rutas, id_por_nombre, id_clase, imgsz, conf, max_det, device):
     """Ejecuta el detector sobre ``rutas`` y devuelve las predicciones en formato COCO.
 
-    - ``stream=True``: Ultralytics devuelve los resultados de uno en uno; sin
-      él guardaría en memoria todos los resultados con su imagen original.
+    - Una llamada a ``predict`` por imagen, con una sola ruta. Si se le pasa
+      una **lista** de rutas, Ultralytics decodifica todas las imágenes en
+      memoria a la vez y las trata como un único lote (``autocast_list`` y
+      ``LoadPilAndNumpy`` en ``ultralytics/data/``): con 1.547 imágenes de
+      hasta 5456×3632 px el sistema mata el proceso por falta de memoria.
     - ``classes=[id_clase]``: solo la clase ``boat``.
     - El ``image_id`` se obtiene del nombre del fichero de cada resultado
       (``resultado.path``), no del orden de las imágenes.
     """
     predicciones = []
     inicio = time.perf_counter()
-    resultados = modelo.predict(
-        source=[str(ruta) for ruta in rutas],
-        stream=True,
-        imgsz=imgsz,
-        conf=conf,
-        max_det=max_det,
-        classes=[id_clase],
-        device=device,
-        save=False,
-        verbose=False,
-    )
-    for numero, resultado in enumerate(resultados, start=1):
+    for numero, ruta in enumerate(rutas, start=1):
+        resultados = modelo.predict(
+            source=str(ruta),
+            imgsz=imgsz,
+            conf=conf,
+            max_det=max_det,
+            classes=[id_clase],
+            device=device,
+            save=False,
+            verbose=False,
+        )
+        if len(resultados) != 1:
+            raise ValueError(f"{ruta}: se esperaba un resultado y hay {len(resultados)}")
+        resultado = resultados[0]
         nombre = Path(resultado.path).name
         if nombre not in id_por_nombre:
             raise ValueError(f"La imagen {nombre} no está en la verdad")

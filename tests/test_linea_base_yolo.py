@@ -14,19 +14,18 @@ import linea_base_yolo
 
 
 class ModeloFalso:
-    """Imita ``YOLO.predict``: devuelve resultados fijos y guarda los argumentos recibidos.
+    """Imita ``YOLO.predict`` con una sola ruta: devuelve la lista de resultados fijada para ella.
 
-    Los resultados salen en el orden de ``resultados``, que puede no ser el de
-    las rutas (así se comprueba que el ``image_id`` sale del nombre).
+    Guarda los argumentos de cada llamada en ``llamadas``.
     """
 
-    def __init__(self, resultados):
-        self.resultados = resultados
-        self.argumentos = None
+    def __init__(self, resultados_por_ruta):
+        self.resultados_por_ruta = resultados_por_ruta
+        self.llamadas = []
 
     def predict(self, **argumentos):
-        self.argumentos = argumentos
-        return iter(self.resultados)
+        self.llamadas.append(argumentos)
+        return self.resultados_por_ruta[argumentos["source"]]
 
 
 def resultado_falso(ruta, xyxy, conf):
@@ -36,14 +35,18 @@ def resultado_falso(ruta, xyxy, conf):
 
 
 def test_inferir_asigna_image_id_por_nombre_y_no_por_orden():
-    """Las rutas van a, b; el modelo devuelve b, a. Cada caja debe ir al id de su fichero."""
+    """Rutas en orden b, a; ids 20 y 10, distintos de las posiciones 0 y 1.
+
+    Cada caja debe ir al id de su fichero: si se usara la posición, b recibiría
+    el 0 (o el id de la primera imagen del JSON).
+    """
     id_por_nombre = {"a.jpg": 10, "b.jpg": 20}
-    rutas = [Path("val/a.jpg"), Path("val/b.jpg")]
+    rutas = [Path("val/b.jpg"), Path("val/a.jpg")]
     modelo = ModeloFalso(
-        [
-            resultado_falso("val/b.jpg", [[0, 0, 5, 5]], [0.7]),
-            resultado_falso("val/a.jpg", [[10, 20, 50, 80]], [0.9]),
-        ]
+        {
+            "val/b.jpg": [resultado_falso("val/b.jpg", [[0, 0, 5, 5]], [0.7])],
+            "val/a.jpg": [resultado_falso("val/a.jpg", [[10, 20, 50, 80]], [0.9])],
+        }
     )
     predicciones = linea_base_yolo.inferir(modelo, rutas, id_por_nombre, 8, 640, 0.001, 300, "mps")
     assert [(p["image_id"], p["bbox"]) for p in predicciones] == [
@@ -52,12 +55,19 @@ def test_inferir_asigna_image_id_por_nombre_y_no_por_orden():
     ]
 
 
-def test_inferir_pasa_la_configuracion_al_modelo():
-    modelo = ModeloFalso([resultado_falso("val/a.jpg", [], [])])
-    linea_base_yolo.inferir(modelo, [Path("val/a.jpg")], {"a.jpg": 10}, 8, 1280, 0.001, 300, "mps")
-    assert modelo.argumentos == {
-        "source": ["val/a.jpg"],
-        "stream": True,
+def test_inferir_llama_al_modelo_una_vez_por_imagen_con_una_sola_ruta():
+    """Con una lista de rutas, Ultralytics cargaría todas las imágenes en memoria a la vez."""
+    modelo = ModeloFalso(
+        {
+            "val/a.jpg": [resultado_falso("val/a.jpg", [], [])],
+            "val/b.jpg": [resultado_falso("val/b.jpg", [], [])],
+        }
+    )
+    rutas = [Path("val/a.jpg"), Path("val/b.jpg")]
+    linea_base_yolo.inferir(modelo, rutas, {"a.jpg": 10, "b.jpg": 20}, 8, 1280, 0.001, 300, "mps")
+    assert [llamada["source"] for llamada in modelo.llamadas] == ["val/a.jpg", "val/b.jpg"]
+    assert modelo.llamadas[0] == {
+        "source": "val/a.jpg",
         "imgsz": 1280,
         "conf": 0.001,
         "max_det": 300,
@@ -69,11 +79,17 @@ def test_inferir_pasa_la_configuracion_al_modelo():
 
 
 def test_inferir_imagen_sin_cajas_no_aporta_predicciones():
-    modelo = ModeloFalso([resultado_falso("val/a.jpg", [], [])])
+    modelo = ModeloFalso({"val/a.jpg": [resultado_falso("val/a.jpg", [], [])]})
     assert linea_base_yolo.inferir(modelo, [Path("val/a.jpg")], {"a.jpg": 10}, 8, 640, 0.001, 300, "mps") == []
 
 
 def test_inferir_falla_si_la_imagen_no_esta_en_la_verdad():
-    modelo = ModeloFalso([resultado_falso("val/x.jpg", [[0, 0, 1, 1]], [0.5])])
+    modelo = ModeloFalso({"val/x.jpg": [resultado_falso("val/x.jpg", [[0, 0, 1, 1]], [0.5])]})
     with pytest.raises(ValueError, match="no está en la verdad"):
         linea_base_yolo.inferir(modelo, [Path("val/x.jpg")], {"a.jpg": 10}, 8, 640, 0.001, 300, "mps")
+
+
+def test_inferir_falla_si_el_modelo_no_devuelve_un_resultado():
+    modelo = ModeloFalso({"val/a.jpg": []})
+    with pytest.raises(ValueError, match="se esperaba un resultado"):
+        linea_base_yolo.inferir(modelo, [Path("val/a.jpg")], {"a.jpg": 10}, 8, 640, 0.001, 300, "mps")
