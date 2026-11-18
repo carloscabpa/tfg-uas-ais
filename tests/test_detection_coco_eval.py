@@ -9,6 +9,8 @@ import pytest
 
 from tfg_uas_ais.detection.coco_eval import (
     ID_EMBARCACION,
+    agrupar_por_imagen,
+    emparejar_uno_a_uno,
     evaluar_coco,
     fusionar_embarcaciones,
     ids_por_nombre,
@@ -205,6 +207,30 @@ def test_evaluar_sin_predicciones_da_error_claro():
     verdad, _ = fusionar_embarcaciones(verdad_mini())
     with pytest.raises(ValueError, match="No hay predicciones"):
         evaluar_coco(verdad, [])
+
+
+# --- agrupar_por_imagen y emparejar_uno_a_uno ---
+
+
+def test_agrupar_por_imagen_conserva_el_orden():
+    elementos = [{"image_id": 2, "n": "a"}, {"image_id": 1, "n": "b"}, {"image_id": 2, "n": "c"}]
+    grupos = agrupar_por_imagen(elementos)
+    assert [e["n"] for e in grupos[2]] == ["a", "c"]
+    assert [e["n"] for e in grupos[1]] == ["b"]
+
+
+def test_emparejar_devuelve_un_booleano_por_caja_verdadera():
+    """Verdad: boat y jetski de la imagen 10. Solo se predice el jetski."""
+    verdad, _ = fusionar_embarcaciones(verdad_mini())
+    cajas = agrupar_por_imagen(verdad["annotations"])[10]
+    assert emparejar_uno_a_uno([prediccion(10, [100, 20, 20, 10], 0.9)], cajas) == [False, True]
+
+
+def test_emparejar_sin_predicciones_o_sin_verdad():
+    verdad, _ = fusionar_embarcaciones(verdad_mini())
+    cajas = agrupar_por_imagen(verdad["annotations"])[10]
+    assert emparejar_uno_a_uno([], cajas) == [False, False]
+    assert emparejar_uno_a_uno([prediccion(20, [0, 0, 5, 5], 0.9)], []) == []
 
 
 # --- recall_por_subcategoria ---
