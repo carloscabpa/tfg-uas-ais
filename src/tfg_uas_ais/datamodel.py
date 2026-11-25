@@ -268,10 +268,12 @@ class CorrelationResult:
 
     - ``compatible`` y ``ambigua`` (pareja): ``detection`` y ``ais``, con
       ``distance_m`` y ``normalized_cost`` finitos y >= 0. En ``ambigua`` la
-      nota (el motivo) es obligatoria y no puede estar en blanco (solo
-      espacios, tabuladores o saltos de línea).
+      nota (el motivo) es obligatoria.
     - ``deteccion_sin_ais``: solo ``detection``; distancia y coste en None.
     - ``ais_sin_deteccion``: solo ``ais``; distancia y coste en None.
+
+    En todas las categorías, ``note`` es ``""`` (sin nota) o un texto con
+    contenido: nunca en blanco (solo espacios, tabuladores o saltos de línea).
 
     Que el coste de una pareja no supere ``k_gate`` depende de la
     configuración: lo garantiza el módulo de correlación, no este tipo.
@@ -297,6 +299,15 @@ class CorrelationResult:
         ):
             raise ValueError("candidates debe ser una tupla de Candidate")
 
+        # Una nota, si la hay, debe decir algo. strip() quita los espacios,
+        # tabuladores y saltos de línea de los extremos: si la nota no está
+        # vacía pero no queda nada tras recortarla, está en blanco.
+        if self.note and not self.note.strip():
+            raise ValueError(
+                'note no puede estar en blanco; usa "" si no hay nota '
+                f"(recibido: {self.note!r})"
+            )
+
         medidas = (("distance_m", self.distance_m), ("normalized_cost", self.normalized_cost))
 
         if self.category in CATEGORIAS_PAREJA:
@@ -310,14 +321,10 @@ class CorrelationResult:
                         f"{nombre} es obligatorio en la categoría {self.category!r}"
                     )
                 _validar_no_negativo(nombre, valor)
-            # strip() quita los espacios, tabuladores y saltos de línea de los
-            # extremos: si no queda nada, la nota está en blanco y no explica
-            # nada al operador.
-            if self.category == "ambigua" and not self.note.strip():
-                raise ValueError(
-                    "note (el motivo) es obligatoria y no puede estar en blanco "
-                    f"en la categoría 'ambigua' (recibido: {self.note!r})"
-                )
+            # Una nota en blanco ya se ha rechazado arriba; aquí solo falta
+            # exigir que la nota exista.
+            if self.category == "ambigua" and not self.note:
+                raise ValueError("note (el motivo) es obligatoria en la categoría 'ambigua'")
         else:
             # Sin pareja: debe estar solo el elemento que da nombre a la categoría.
             if self.category == "deteccion_sin_ais":

@@ -332,26 +332,38 @@ def test_pareja_medida_no_valida(resultado, campo, valor):
         replace(resultado, **{campo: valor})
 
 
+def test_ambigua_sin_nota():
+    """Una pareja ambigua debe llevar el motivo en note."""
+    with pytest.raises(ValueError, match="obligatoria"):
+        replace(AMBIGUA, note="")
+
+
+@pytest.mark.parametrize("resultado", [COMPATIBLE, DETECCION_SIN_AIS, AIS_SIN_DETECCION])
+def test_nota_vacia_admitida_fuera_de_ambigua(resultado):
+    """Fuera de ambigua, "" significa «sin nota» y es válido."""
+    assert replace(resultado, note="").note == ""
+
+
+@pytest.mark.parametrize("resultado", PAREJAS + SIN_PAREJA)
 @pytest.mark.parametrize("nota", [
-    "",        # vacía
     " ",       # un espacio
     "   ",     # varios espacios
     "\t",      # un tabulador
     " \n\t ",  # mezcla de espacios, salto de línea y tabulador
 ])
-def test_ambigua_sin_nota(nota):
-    """Una pareja ambigua debe llevar el motivo en note, y no en blanco."""
-    with pytest.raises(ValueError, match="note"):
-        replace(AMBIGUA, note=nota)
+def test_nota_en_blanco(resultado, nota):
+    """En ninguna categoría la nota puede estar en blanco."""
+    with pytest.raises(ValueError, match="en blanco"):
+        replace(resultado, note=nota)
 
 
-def test_ambigua_nota_minima_valida():
+@pytest.mark.parametrize("resultado", PAREJAS + SIN_PAREJA)
+def test_nota_minima_valida(resultado):
     """Frontera: un solo carácter visible, aunque tenga espacios alrededor, basta.
 
     Se guarda tal cual, sin recortar: la validación no cambia el dato.
     """
-    resultado = replace(AMBIGUA, note=" x ")
-    assert resultado.note == " x "
+    assert replace(resultado, note=" x ").note == " x "
 
 
 @pytest.mark.parametrize("cambios", [
