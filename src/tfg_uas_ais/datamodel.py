@@ -268,7 +268,8 @@ class CorrelationResult:
 
     - ``compatible`` y ``ambigua`` (pareja): ``detection`` y ``ais``, con
       ``distance_m`` y ``normalized_cost`` finitos y >= 0. En ``ambigua`` la
-      nota (el motivo) es obligatoria.
+      nota (el motivo) es obligatoria y no puede estar en blanco (solo
+      espacios, tabuladores o saltos de línea).
     - ``deteccion_sin_ais``: solo ``detection``; distancia y coste en None.
     - ``ais_sin_deteccion``: solo ``ais``; distancia y coste en None.
 
@@ -309,8 +310,14 @@ class CorrelationResult:
                         f"{nombre} es obligatorio en la categoría {self.category!r}"
                     )
                 _validar_no_negativo(nombre, valor)
-            if self.category == "ambigua" and not self.note:
-                raise ValueError("note (el motivo) es obligatoria en la categoría 'ambigua'")
+            # strip() quita los espacios, tabuladores y saltos de línea de los
+            # extremos: si no queda nada, la nota está en blanco y no explica
+            # nada al operador.
+            if self.category == "ambigua" and not self.note.strip():
+                raise ValueError(
+                    "note (el motivo) es obligatoria y no puede estar en blanco "
+                    f"en la categoría 'ambigua' (recibido: {self.note!r})"
+                )
         else:
             # Sin pareja: debe estar solo el elemento que da nombre a la categoría.
             if self.category == "deteccion_sin_ais":
