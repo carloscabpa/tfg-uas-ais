@@ -21,8 +21,8 @@ def test_sin_ruido_ni_deriva_no_hay_parejas_equivocadas():
     """
     summary_rows = experiment1_diagnostic.run_diagnostic(*NOISELESS_NO_DRIFT_DIAGNOSTIC, SEEDS)
     for summary_row in summary_rows:
-        assert summary_row["pareja_equivocada_media_pct"] == 0.0
-        assert summary_row["falsa_alarma_media_pct"] == 0.0
+        assert summary_row["pair_wrong_mean_pct"] == 0.0
+        assert summary_row["no_ais_wrong_mean_pct"] == 0.0
     origin_counts_by_mode = experiment1_diagnostic.count_wrong_pair_origins(
         *NOISELESS_NO_DRIFT_DIAGNOSTIC, SEEDS)
     for origin_counts in origin_counts_by_mode.values():
@@ -38,6 +38,6 @@ def test_desglose_cuadra_con_las_parejas_equivocadas():
     origin_counts_by_mode = experiment1_diagnostic.count_wrong_pair_origins(
         scenario_config, ais_config, SEEDS)
     for mode, origin_counts in origin_counts_by_mode.items():
-        n_wrong_pairs = sum(row["error_peligroso"] + row["ambigua_incorrecta"]
-                            for row in rows if row["modo"] == mode)
+        n_wrong_pairs = sum(row["compatible_wrong"] + row["ambiguous_wrong"]
+                            for row in rows if row["mode"] == mode)
         assert sum(origin_counts.values()) == n_wrong_pairs > 0

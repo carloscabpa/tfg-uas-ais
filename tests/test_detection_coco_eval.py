@@ -264,8 +264,8 @@ def test_recall_perfecto_por_subcategoria():
         merged_ground_truth, make_perfect_predictions()
     )
     assert recall_by_subcategory == {
-        "boat": {"n_verdad": 1, "n_detectadas": 1, "recall": 1.0},
-        "jetski": {"n_verdad": 1, "n_detectadas": 1, "recall": 1.0},
+        "boat": {"n_true": 1, "n_detected": 1, "recall": 1.0},
+        "jetski": {"n_true": 1, "n_detected": 1, "recall": 1.0},
     }
 
 
@@ -275,7 +275,7 @@ def test_recall_iou_justo_en_el_limite_cuenta():
     recall_by_subcategory = compute_recall_by_subcategory(
         merged_ground_truth, [make_prediction(10, [10, 10, 40, 20], 0.9)]
     )
-    assert recall_by_subcategory["boat"]["n_detectadas"] == 1
+    assert recall_by_subcategory["boat"]["n_detected"] == 1
 
 
 def test_recall_iou_justo_por_debajo_del_limite_no_cuenta():
@@ -284,7 +284,7 @@ def test_recall_iou_justo_por_debajo_del_limite_no_cuenta():
     recall_by_subcategory = compute_recall_by_subcategory(
         merged_ground_truth, [make_prediction(10, [10, 10, 40, 19.6], 0.9)]
     )
-    assert recall_by_subcategory["boat"]["n_detectadas"] == 0
+    assert recall_by_subcategory["boat"]["n_detected"] == 0
 
 
 def test_recall_uno_a_uno_dos_predicciones_sobre_el_mismo_barco_cuentan_una_vez():
@@ -296,8 +296,8 @@ def test_recall_uno_a_uno_dos_predicciones_sobre_el_mismo_barco_cuentan_una_vez(
     recall_by_subcategory = compute_recall_by_subcategory(
         merged_ground_truth, duplicate_predictions
     )
-    assert recall_by_subcategory["boat"] == {"n_verdad": 1, "n_detectadas": 1, "recall": 1.0}
-    assert recall_by_subcategory["jetski"]["n_detectadas"] == 0
+    assert recall_by_subcategory["boat"] == {"n_true": 1, "n_detected": 1, "recall": 1.0}
+    assert recall_by_subcategory["jetski"]["n_detected"] == 0
 
 
 def test_recall_no_empareja_entre_imagenes_distintas():
@@ -306,7 +306,7 @@ def test_recall_no_empareja_entre_imagenes_distintas():
     recall_by_subcategory = compute_recall_by_subcategory(
         merged_ground_truth, [make_prediction(20, [10, 10, 40, 40], 0.9)]
     )
-    assert recall_by_subcategory["boat"]["n_detectadas"] == 0
+    assert recall_by_subcategory["boat"]["n_detected"] == 0
 
 
 def test_recall_orden_por_confianza_y_mayor_iou():
@@ -335,8 +335,8 @@ def test_recall_orden_por_confianza_y_mayor_iou():
     recall_by_subcategory = compute_recall_by_subcategory(
         merged_ground_truth, [weak_prediction, strong_prediction]
     )  # la floja llega antes
-    assert recall_by_subcategory["boat"]["n_detectadas"] == 0
-    assert recall_by_subcategory["jetski"]["n_detectadas"] == 1
+    assert recall_by_subcategory["boat"]["n_detected"] == 0
+    assert recall_by_subcategory["jetski"]["n_detected"] == 1
 
 
 def test_recall_none_si_no_hay_verdad_de_esa_subcategoria():
@@ -348,4 +348,4 @@ def test_recall_none_si_no_hay_verdad_de_esa_subcategoria():
     recall_by_subcategory = compute_recall_by_subcategory(
         merged_ground_truth, make_perfect_predictions()
     )
-    assert recall_by_subcategory["jetski"] == {"n_verdad": 0, "n_detectadas": 0, "recall": None}
+    assert recall_by_subcategory["jetski"] == {"n_true": 0, "n_detected": 0, "recall": None}

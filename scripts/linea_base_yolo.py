@@ -175,36 +175,36 @@ def main():
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "predicciones.json").write_text(json.dumps(predictions), encoding="utf-8")
     metrics_report = {
-        "configuracion": {
-            "modelo": str(MODEL_PATH),
-            "clase_modelo": MODEL_CLASS_NAME,
-            "id_clase_modelo": class_index,
+        "configuration": {
+            "model": str(MODEL_PATH),
+            "model_class_name": MODEL_CLASS_NAME,
+            "model_class_index": class_index,
             "imgsz": imgsz,
             "conf": CONFIDENCE_THRESHOLD,
             "iou": NMS_IOU_THRESHOLD,
             "max_det": MAX_DETECTIONS_PER_IMAGE,
             "device": DEVICE,
-            "verdad": str(GROUND_TRUTH_PATH),
-            "categorias_verdad": "boat (2) + jetski (3) fusionadas en «embarcacion»",
-            "n_imagenes": len(image_paths),
-            "n_embarcaciones_verdad": len(ground_truth["annotations"]),
-            "n_areas_calculadas": n_computed_areas,
-            "versiones": {
+            "ground_truth": str(GROUND_TRUTH_PATH),
+            "ground_truth_categories": "boat (2) + jetski (3) fusionadas en «embarcacion»",
+            "n_images": len(image_paths),
+            "n_true_vessels": len(ground_truth["annotations"]),
+            "n_computed_areas": n_computed_areas,
+            "versions": {
                 "ultralytics": version("ultralytics"),
                 "torch": version("torch"),
                 "pycocotools": version("pycocotools"),
             },
-            "fecha_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "run_timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         },
         # Redondeos solo para que el fichero se lea.
-        "tiempo_inferencia_s": round(inference_time_s, 1),
-        "tiempo_por_imagen_s": round(inference_time_s / len(image_paths), 3),
-        "n_predicciones": len(predictions),
-        "metricas_coco": coco_metrics,
-        "recall_por_subcategoria": {
-            "regla": SUBCATEGORY_RECALL_RULE,
-            "conf_minima": CONFIDENCE_THRESHOLD,
-            "resultados": recall_by_subcategory,
+        "inference_time_s": round(inference_time_s, 1),
+        "time_per_image_s": round(inference_time_s / len(image_paths), 3),
+        "n_predictions": len(predictions),
+        "coco_metrics": coco_metrics,
+        "recall_by_subcategory": {
+            "rule": SUBCATEGORY_RECALL_RULE,
+            "min_confidence": CONFIDENCE_THRESHOLD,
+            "results": recall_by_subcategory,
         },
     }
     (run_dir / "metricas.json").write_text(

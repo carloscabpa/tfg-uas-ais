@@ -46,7 +46,7 @@ SEEDS = tuple(range(50))
 # m, σ mínima donde la validación exige > 0: una millonésima de metro; en la
 # práctica, cero.
 MIN_SIGMA_M = 1e-6
-PRINTED_METRICS = ("acierto", "pareja_correcta", "pareja_equivocada", "discrepancia_correcta")
+PRINTED_METRICS = ("compatible_right", "pair_right", "pair_wrong", "no_ais_right")
 
 # Escenario sin ruido: un 0 apaga cada ruido del generador; la σ de
 # georreferenciación no puede ser 0 y va al mínimo.
@@ -137,10 +137,11 @@ def main() -> None:
         print(f"\n=== {diagnostic_name} (barrera fija = {fixed_max_distance_m:.3g} m) ===")
         for summary_row in run_diagnostic(scenario_config, ais_config, SEEDS):
             metrics_text = "  ".join(
-                f"{metric}={summary_row[f'{metric}_media_pct']:.1f}"
-                f"±{summary_row[f'{metric}_ic95_pct']:.1f}"
+                f"{metric}={summary_row[f'{metric}_mean_pct']:.1f}"
+                f"±{summary_row[f'{metric}_ci95_pct']:.1f}"
                 for metric in PRINTED_METRICS)
-            print(f"{summary_row['modo']:<12} n_esc={summary_row['n_escenarios']}  {metrics_text}")
+            print(f"{summary_row['mode']:<12} n_scenarios={summary_row['n_scenarios']}  "
+                  f"{metrics_text}")
         origin_counts_by_mode = count_wrong_pair_origins(scenario_config, ais_config, SEEDS)
         for mode, origin_counts in origin_counts_by_mode.items():
             print(f"  parejas equivocadas ({mode}), total {sum(origin_counts.values())}:")

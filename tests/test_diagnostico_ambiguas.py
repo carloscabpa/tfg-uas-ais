@@ -40,6 +40,6 @@ def test_run_ambiguous_details_da_una_fila_por_cada_ambigua():
     """El detalle tiene una fila por cada ambigua que cuenta el experimento 1."""
     ambiguous_detail_rows, _ = ambiguous_diagnostic.run_ambiguous_details(
         VESSEL_COUNTS, AIS_DELAYS_S, SEEDS)
-    n_ambiguous = sum(row["ambigua_correcta"] + row["ambigua_incorrecta"]
+    n_ambiguous = sum(row["ambiguous_right"] + row["ambiguous_wrong"]
                       for row in run_experiment1_rows())
     assert len(ambiguous_detail_rows) == n_ambiguous > 0

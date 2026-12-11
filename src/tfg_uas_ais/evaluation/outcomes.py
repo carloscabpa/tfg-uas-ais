@@ -11,13 +11,25 @@ uno de estos seis casos:
 ======================  ======================  ===================================
 Caso                    Barco de la detección   Qué dijo el sistema
 ======================  ======================  ===================================
-acierto                 lleva AIS               ``compatible`` con **su** MMSI
-ambigua_correcta        lleva AIS               ``ambigua`` con **su** MMSI
-ambigua_incorrecta      cualquiera              ``ambigua`` con un MMSI que no es el suyo
-error_peligroso         cualquiera              ``compatible`` con un MMSI que no es el suyo
-falsa_alarma            lleva AIS               ``deteccion_sin_ais``
-discrepancia_correcta   no lleva AIS            ``deteccion_sin_ais``
+compatible_right        lleva AIS               ``compatible`` con **su** MMSI
+ambiguous_right         lleva AIS               ``ambigua`` con **su** MMSI
+ambiguous_wrong         cualquiera              ``ambigua`` con un MMSI que no es el suyo
+compatible_wrong        cualquiera              ``compatible`` con un MMSI que no es el suyo
+no_ais_wrong            lleva AIS               ``deteccion_sin_ais``
+no_ais_right            no lleva AIS            ``deteccion_sin_ais``
 ======================  ======================  ===================================
+
+Cada nombre tiene la forma respuesta_veredicto: qué respondió el sistema
+(``compatible``; ``ambiguous``, por ``ambigua``; ``no_ais``, por
+``deteccion_sin_ais``) y si acertó (``right``) o no (``wrong``). Nombre de cada
+caso en la memoria:
+
+- ``compatible_right``: acierto.
+- ``ambiguous_right``: ambigua correcta.
+- ``ambiguous_wrong``: ambigua incorrecta.
+- ``compatible_wrong``: error peligroso.
+- ``no_ais_wrong``: falsa alarma.
+- ``no_ais_right``: discrepancia correcta.
 
 Los seis casos forman una partición: cada detección cae en uno y solo uno.
 Un barco sin AIS emparejado con cualquier MMSI es siempre «no es el suyo».
@@ -38,12 +50,12 @@ from tfg_uas_ais.scenarios.generator import Scenario
 # Los seis casos, en un orden fijo (el de la tabla). Lo usan la función de
 # recuento, los tests y el script del experimento (columnas del CSV).
 OUTCOMES = (
-    "acierto",
-    "ambigua_correcta",
-    "ambigua_incorrecta",
-    "error_peligroso",
-    "falsa_alarma",
-    "discrepancia_correcta",
+    "compatible_right",
+    "ambiguous_right",
+    "ambiguous_wrong",
+    "compatible_wrong",
+    "no_ais_wrong",
+    "no_ais_right",
 )
 
 
@@ -74,13 +86,13 @@ def _classify_outcome(category: str, chosen_mmsi: int | None, true_mmsi: int | N
     true_mmsi`` es falso siempre que el barco real no lleva AIS.
     """
     if category == "deteccion_sin_ais":
-        return "falsa_alarma" if true_mmsi is not None else "discrepancia_correcta"
+        return "no_ais_wrong" if true_mmsi is not None else "no_ais_right"
 
     is_own_mmsi = chosen_mmsi == true_mmsi
     if category == "compatible":
-        return "acierto" if is_own_mmsi else "error_peligroso"
+        return "compatible_right" if is_own_mmsi else "compatible_wrong"
     # Solo queda "ambigua": "ais_sin_deteccion" no tiene detección y no llega aquí.
-    return "ambigua_correcta" if is_own_mmsi else "ambigua_incorrecta"
+    return "ambiguous_right" if is_own_mmsi else "ambiguous_wrong"
 
 
 def count_detection_outcomes(

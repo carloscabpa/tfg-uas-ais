@@ -75,7 +75,7 @@ AIS_DELAYS_S = (0.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0)
 # a la mitad harían falta 400, porque el intervalo solo se estrecha con la raíz
 # del número de escenarios (decisión nuestra).
 SEEDS = tuple(range(100))
-MODES = ("normalizado", "fijo")
+MODES = ("normalized", "fixed")
 OUTPUT_DIR = Path("runs/experimento1")
 
 # El resto de parámetros, por defecto.
@@ -90,31 +90,31 @@ Z_SCORE_95 = 1.96
 # Agrupaciones de casos para la figura. Se resumen a partir de la suma por
 # escenario (la desviación típica de una suma no es la suma de desviaciones).
 OUTCOME_GROUPS = {
-    "pareja_correcta": ("acierto", "ambigua_correcta"),
-    "pareja_equivocada": ("error_peligroso", "ambigua_incorrecta"),
+    "pair_right": ("compatible_right", "ambiguous_right"),
+    "pair_wrong": ("compatible_wrong", "ambiguous_wrong"),
 }
 # Qué casos suma cada métrica del resumen: cada caso por separado y los grupos.
 METRIC_COMPONENTS = {outcome: (outcome,) for outcome in OUTCOMES} | OUTCOME_GROUPS
 
 # Comparación pareada: métricas en las que se calcula, escenario a escenario,
 # la diferencia normalizado − fijo (en puntos porcentuales).
-PAIRED_METRICS = ("pareja_correcta", "falsa_alarma", "discrepancia_correcta",
-                  "error_peligroso", "pareja_equivocada")
+PAIRED_METRICS = ("pair_right", "no_ais_wrong", "no_ais_right",
+                  "compatible_wrong", "pair_wrong")
 
 # Paneles de la figura: (métrica del resumen, título).
 FIGURE_PANELS = (
-    ("acierto", "(A) Acierto"),
-    ("pareja_correcta", "(B) Pareja correcta\n(acierto + ambigua correcta)"),
-    ("falsa_alarma", "(C) Falsa alarma"),
-    ("pareja_equivocada", "(D) Pareja equivocada\n(error peligroso + ambigua incorrecta)"),
+    ("compatible_right", "(A) Acierto"),
+    ("pair_right", "(B) Pareja correcta\n(acierto + ambigua correcta)"),
+    ("no_ais_wrong", "(C) Falsa alarma"),
+    ("pair_wrong", "(D) Pareja equivocada\n(error peligroso + ambigua incorrecta)"),
 )
 
 # Estilo de la figura. Colores: dos primeros tonos de una paleta categórica
 # validada para daltonismo; además cambia el marcador, para que el modo no
 # dependa solo del color (impresión en blanco y negro).
 MODE_STYLE = {
-    "normalizado": {"color": "#2a78d6", "marker": "o"},
-    "fijo": {"color": "#eb6834", "marker": "s"},
+    "normalized": {"color": "#2a78d6", "marker": "o"},
+    "fixed": {"color": "#eb6834", "marker": "s"},
 }
 # Grises elegidos por nosotros para que los datos destaquen.
 TEXT_COLOR = "#0b0b0b"
@@ -124,7 +124,7 @@ GRID_COLOR = "#e1e0d9"
 STALE_THRESHOLD_LINE_COLOR = "#898781"
 # Desplazamiento horizontal de cada modo para que sus barras de error no se
 # tapen cuando coinciden (−1 s y +1 s): es solo visual, no cambia los datos.
-HORIZONTAL_OFFSET_S = {"normalizado": -1.0, "fijo": 1.0}
+HORIZONTAL_OFFSET_S = {"normalized": -1.0, "fixed": 1.0}
 # Puntos por pulgada de la imagen PNG: nitidez suficiente en pantalla; la
 # memoria usa el PDF.
 PNG_DPI = 200
@@ -148,9 +148,9 @@ def build_correlation_config_by_mode(
 ) -> dict[str, CorrelationConfig]:
     """Configuración de la correlación de cada modo; solo cambia ``fixed_scale_m``."""
     return {
-        "normalizado": CORRELATION_CONFIG,
-        "fijo": replace(CORRELATION_CONFIG,
-                        fixed_scale_m=compute_fixed_scale_m(scenario_config, ais_config)),
+        "normalized": CORRELATION_CONFIG,
+        "fixed": replace(CORRELATION_CONFIG,
+                         fixed_scale_m=compute_fixed_scale_m(scenario_config, ais_config)),
     }
 
 
@@ -177,16 +177,16 @@ def run_scenario(
         outcome_counts, n_detections = count_detection_outcomes(results,
                                                                 true_mmsi_by_detection)
         rows.append({"n_vessels": scenario_config.n_vessels,
-                     "retraso_s": scenario_config.ais_delay_s,
-                     "semilla": seed, "modo": mode,
-                     "n_detecciones": n_detections, **outcome_counts})
+                     "ais_delay_s": scenario_config.ais_delay_s,
+                     "seed": seed, "mode": mode,
+                     "n_detections": n_detections, **outcome_counts})
     return rows
 
 
 def compute_percentage(row: dict, metric: str) -> float:
     """Porcentaje de las detecciones del escenario que caen en la métrica."""
     metric_count = sum(row[outcome] for outcome in METRIC_COMPONENTS[metric])
-    return 100.0 * metric_count / row["n_detecciones"]
+    return 100.0 * metric_count / row["n_detections"]
 
 
 def summarize(rows: list[dict]) -> list[dict]:
@@ -196,40 +196,40 @@ def summarize(rows: list[dict]) -> list[dict]:
       semillas: cada escenario pesa lo mismo, tenga más o menos detecciones.
     - Desviación típica muestral (``ddof=1``): se divide entre n − 1 y no
       entre n, como se hace con una muestra. Intervalo de confianza del 95 %
-      de la media: ``Z_SCORE_95 · dt / √n``, con n = ``n_escenarios``.
+      de la media: ``Z_SCORE_95 · dt / √n``, con n = ``n_scenarios``.
     - Los escenarios sin detecciones no tienen porcentaje y se excluyen de
-      las métricas; ``n_sin_detecciones`` dice cuántos son. Las detecciones no
-      dependen del retraso ni del modo, así que se excluyen las mismas
-      semillas en todos los grupos de una densidad.
-    - ``media_detecciones_por_foto`` se calcula con **todos** los escenarios
+      las métricas; ``n_scenarios_without_detections`` dice cuántos son. Las
+      detecciones no dependen del retraso ni del modo, así que se excluyen las
+      mismas semillas en todos los grupos de una densidad.
+    - ``mean_detections_per_image`` se calcula con **todos** los escenarios
       del grupo, también los que no tienen detecciones.
 
     El orden de salida es el de primera aparición en ``rows``.
     """
     rows_by_group: dict[tuple[int, float, str], list[dict]] = {}
     for row in rows:
-        group_key = (row["n_vessels"], row["retraso_s"], row["modo"])
+        group_key = (row["n_vessels"], row["ais_delay_s"], row["mode"])
         rows_by_group.setdefault(group_key, []).append(row)
 
     summary_rows = []
     for (n_vessels, ais_delay_s, mode), group_rows in rows_by_group.items():
-        rows_with_detections = [row for row in group_rows if row["n_detecciones"] > 0]
+        rows_with_detections = [row for row in group_rows if row["n_detections"] > 0]
         n_scenarios = len(rows_with_detections)
         summary_row = {
             "n_vessels": n_vessels,
-            "retraso_s": ais_delay_s,
-            "modo": mode,
-            "n_escenarios": n_scenarios,
-            "n_sin_detecciones": len(group_rows) - n_scenarios,
-            "media_detecciones_por_foto":
-                float(np.mean([row["n_detecciones"] for row in group_rows])),
+            "ais_delay_s": ais_delay_s,
+            "mode": mode,
+            "n_scenarios": n_scenarios,
+            "n_scenarios_without_detections": len(group_rows) - n_scenarios,
+            "mean_detections_per_image":
+                float(np.mean([row["n_detections"] for row in group_rows])),
         }
         for metric in METRIC_COMPONENTS:
             percentages = [compute_percentage(row, metric) for row in rows_with_detections]
             standard_deviation_pct = float(np.std(percentages, ddof=1))
-            summary_row[f"{metric}_media_pct"] = float(np.mean(percentages))
-            summary_row[f"{metric}_dt_pct"] = standard_deviation_pct
-            summary_row[f"{metric}_ic95_pct"] = (Z_SCORE_95 * standard_deviation_pct
+            summary_row[f"{metric}_mean_pct"] = float(np.mean(percentages))
+            summary_row[f"{metric}_sd_pct"] = standard_deviation_pct
+            summary_row[f"{metric}_ci95_pct"] = (Z_SCORE_95 * standard_deviation_pct
                                                  / math.sqrt(n_scenarios))
         summary_rows.append(summary_row)
     return summary_rows
@@ -248,11 +248,11 @@ def compute_paired_differences(rows: list[dict]) -> list[dict]:
     Para cada (densidad, retraso) y cada métrica de ``PAIRED_METRICS``
     devuelve una fila con:
 
-    - ``diferencia_media_pp``: media de las diferencias, en puntos de % (pp);
+    - ``mean_difference_pp``: media de las diferencias, en puntos de % (pp);
       positiva = el modo normalizado da un porcentaje mayor;
-    - ``ic95_pp``: semiancho del IC 95 % de esa media, ``Z_SCORE_95 · s / √n``,
-      y sus extremos ``ic95_inferior_pp`` e ``ic95_superior_pp``;
-    - ``significativa``: True si el intervalo no incluye el 0.
+    - ``ci95_pp``: semiancho del IC 95 % de esa media, ``Z_SCORE_95 · s / √n``,
+      y sus extremos ``ci95_lower_pp`` e ``ci95_upper_pp``;
+    - ``is_significant``: True si el intervalo no incluye el 0.
 
     Los escenarios sin detecciones se excluyen (no tienen porcentaje).
     Lanza ValueError si un escenario no tiene exactamente los dos modos.
@@ -260,16 +260,16 @@ def compute_paired_differences(rows: list[dict]) -> list[dict]:
     # 1. Emparejar: (densidad, retraso, semilla) → par {modo: fila}.
     pair_by_scenario: dict[tuple[int, float, int], dict[str, dict]] = {}
     for row in rows:
-        scenario_key = (row["n_vessels"], row["retraso_s"], row["semilla"])
-        pair_by_scenario.setdefault(scenario_key, {})[row["modo"]] = row
+        scenario_key = (row["n_vessels"], row["ais_delay_s"], row["seed"])
+        pair_by_scenario.setdefault(scenario_key, {})[row["mode"]] = row
 
     # 2. Agrupar los pares por (densidad, retraso), sin escenarios vacíos.
     pairs_by_group: dict[tuple[int, float], list[dict[str, dict]]] = {}
     for (n_vessels, ais_delay_s, seed), pair in pair_by_scenario.items():
-        if set(pair) != {"normalizado", "fijo"}:
-            raise ValueError(f"el escenario (n_vessels={n_vessels}, retraso_s={ais_delay_s}, "
-                             f"semilla={seed}) no tiene los dos modos: {sorted(pair)}")
-        if pair["normalizado"]["n_detecciones"] > 0:
+        if set(pair) != {"normalized", "fixed"}:
+            raise ValueError(f"el escenario (n_vessels={n_vessels}, ais_delay_s={ais_delay_s}, "
+                             f"seed={seed}) no tiene los dos modos: {sorted(pair)}")
+        if pair["normalized"]["n_detections"] > 0:
             pairs_by_group.setdefault((n_vessels, ais_delay_s), []).append(pair)
 
     # 3. Diferencias escenario a escenario, su media y su IC 95 %.
@@ -277,24 +277,24 @@ def compute_paired_differences(rows: list[dict]) -> list[dict]:
     for (n_vessels, ais_delay_s), pairs in pairs_by_group.items():
         n_scenarios = len(pairs)
         for metric in PAIRED_METRICS:
-            differences_pp = [compute_percentage(pair["normalizado"], metric)
-                              - compute_percentage(pair["fijo"], metric)
+            differences_pp = [compute_percentage(pair["normalized"], metric)
+                              - compute_percentage(pair["fixed"], metric)
                               for pair in pairs]
             mean_difference_pp = float(np.mean(differences_pp))
             ci95_half_width_pp = (Z_SCORE_95 * float(np.std(differences_pp, ddof=1))
                                   / math.sqrt(n_scenarios))
             difference_rows.append({
                 "n_vessels": n_vessels,
-                "retraso_s": ais_delay_s,
-                "metrica": metric,
-                "n_escenarios": n_scenarios,
-                "diferencia_media_pp": mean_difference_pp,
-                "ic95_pp": ci95_half_width_pp,
-                "ic95_inferior_pp": mean_difference_pp - ci95_half_width_pp,
-                "ic95_superior_pp": mean_difference_pp + ci95_half_width_pp,
+                "ais_delay_s": ais_delay_s,
+                "metric": metric,
+                "n_scenarios": n_scenarios,
+                "mean_difference_pp": mean_difference_pp,
+                "ci95_pp": ci95_half_width_pp,
+                "ci95_lower_pp": mean_difference_pp - ci95_half_width_pp,
+                "ci95_upper_pp": mean_difference_pp + ci95_half_width_pp,
                 # El IC no incluye el 0 si está entero por encima o por debajo.
-                "significativa": (mean_difference_pp - ci95_half_width_pp > 0
-                                  or mean_difference_pp + ci95_half_width_pp < 0),
+                "is_significant": (mean_difference_pp - ci95_half_width_pp > 0
+                                   or mean_difference_pp + ci95_half_width_pp < 0),
             })
     return difference_rows
 
@@ -328,18 +328,18 @@ def draw_figure(summary_rows: list[dict], path_without_suffix: Path) -> None:
     # Tamaños, grosores, tamaños de letra y posiciones elegidos a ojo (decisión
     # nuestra) para que la figura se lea bien en la memoria; no afectan a los datos.
     n_vessels = summary_rows[0]["n_vessels"]
-    mean_detections_per_image = summary_rows[0]["media_detecciones_por_foto"]
-    n_scenarios = summary_rows[0]["n_escenarios"]
+    mean_detections_per_image = summary_rows[0]["mean_detections_per_image"]
+    n_scenarios = summary_rows[0]["n_scenarios"]
 
     fixed_max_distance_m = (CORRELATION_CONFIG.max_pair_cost
                             * compute_fixed_scale_m(SCENARIO_CONFIG, AIS_CONFIG))
     label_by_mode = {
-        "normalizado": "Barrera normalizada (crece con la edad)",
-        "fijo": f"Barrera fija ({fixed_max_distance_m:.0f} m)",
+        "normalized": "Barrera normalizada (crece con la edad)",
+        "fixed": f"Barrera fija ({fixed_max_distance_m:.0f} m)",
     }
     stale_threshold_label = (f"Edad máxima ({AIS_CONFIG.stale_after_s:.0f} s): "
                              "AIS obsoleto a partir de aquí")
-    ais_delays_s = sorted({row["retraso_s"] for row in summary_rows})
+    ais_delays_s = sorted({row["ais_delay_s"] for row in summary_rows})
     # Elementos de la leyenda: se guardan al dibujar (son iguales en todos los
     # paneles) para fijar su orden: primero los modos, después la línea.
     legend_handle_by_mode = {}
@@ -349,11 +349,11 @@ def draw_figure(summary_rows: list[dict], path_without_suffix: Path) -> None:
     panels = figure.subplots(2, 2, sharex=True)
     for panel, (metric, title) in zip(panels.flat, FIGURE_PANELS):
         for mode in MODES:
-            mode_rows = [row for row in summary_rows if row["modo"] == mode]
+            mode_rows = [row for row in summary_rows if row["mode"] == mode]
             legend_handle_by_mode[mode] = panel.errorbar(
-                [row["retraso_s"] + HORIZONTAL_OFFSET_S[mode] for row in mode_rows],
-                [row[f"{metric}_media_pct"] for row in mode_rows],
-                yerr=[row[f"{metric}_ic95_pct"] for row in mode_rows],
+                [row["ais_delay_s"] + HORIZONTAL_OFFSET_S[mode] for row in mode_rows],
+                [row[f"{metric}_mean_pct"] for row in mode_rows],
+                yerr=[row[f"{metric}_ci95_pct"] for row in mode_rows],
                 color=MODE_STYLE[mode]["color"],
                 marker=MODE_STYLE[mode]["marker"],
                 markersize=5, linewidth=2, elinewidth=1, capsize=3,
@@ -395,7 +395,7 @@ def draw_figure(summary_rows: list[dict], path_without_suffix: Path) -> None:
         f"Barras de error: intervalo de confianza del 95 % de la media "
         f"({format_decimal_comma(Z_SCORE_95, 2)} · s / √n, "
         f"n = {n_scenarios} escenarios con detecciones).\n"
-        f"Las series se desplazan ±{HORIZONTAL_OFFSET_S['fijo']:.0f} s en horizontal "
+        f"Las series se desplazan ±{HORIZONTAL_OFFSET_S['fixed']:.0f} s en horizontal "
         f"para que no se solapen.",
         fontsize=8, color=SECONDARY_TEXT_COLOR,
     )

@@ -101,9 +101,9 @@ def run_ambiguous_details(vessel_counts, ais_delays_s, seeds):
                                         correlation_config)
                     outcome_counts, n_detections = count_detection_outcomes(
                         results, true_mmsi_by_detection)
-                    scenario_rows.append({"n_vessels": n_vessels, "retraso_s": ais_delay_s,
-                                          "semilla": seed, "modo": mode,
-                                          "n_detecciones": n_detections, **outcome_counts})
+                    scenario_rows.append({"n_vessels": n_vessels, "ais_delay_s": ais_delay_s,
+                                          "seed": seed, "mode": mode,
+                                          "n_detections": n_detections, **outcome_counts})
                     for result in results:
                         if result.category != "ambigua":
                             continue
@@ -128,11 +128,11 @@ def run_ambiguous_details(vessel_counts, ais_delays_s, seeds):
                         assert has_close_alternative == (NOTE_CLOSE_ALTERNATIVE in notes), (
                             "alternativa no cuadra")
                         if close_alternative_ais and close_alternative_detections:
-                            alternative_type = "ambas"
+                            alternative_type = "both"
                         elif close_alternative_ais:
-                            alternative_type = "otro_AIS"
+                            alternative_type = "other_ais"
                         elif close_alternative_detections:
-                            alternative_type = "otra_deteccion"
+                            alternative_type = "other_detection"
                         else:
                             alternative_type = ""
                         min_alternative_cost = min(
@@ -145,24 +145,24 @@ def run_ambiguous_details(vessel_counts, ais_delays_s, seeds):
                         # redondear, salvo las edades de las tablas, que parten de esta
                         # edad redondeada al milisegundo.
                         ambiguous_detail_rows.append({
-                            "n_vessels": n_vessels, "retraso_s": ais_delay_s, "semilla": seed,
-                            "modo": mode, "det_id": result.detection.detection_id,
-                            "mmsi_propuesto": result.ais.mmsi,
-                            "motivos": reason_letters, "tipo_alternativa": alternative_type,
-                            "c1": round(pair_cost, 4),
-                            "c2_min_alternativa": (None if min_alternative_cost is None
-                                                   else round(min_alternative_cost, 4)),
-                            "alternativa_mas_barata": (min_alternative_cost is not None
-                                                       and min_alternative_cost < pair_cost),
-                            "correcta": result.ais.mmsi == true_mmsi,
-                            "barco_con_ais": true_mmsi is not None,
-                            "mmsi_real_entre_alternativas": (
+                            "n_vessels": n_vessels, "ais_delay_s": ais_delay_s, "seed": seed,
+                            "mode": mode, "detection_id": result.detection.detection_id,
+                            "chosen_mmsi": result.ais.mmsi,
+                            "reasons": reason_letters, "alternative_type": alternative_type,
+                            "pair_cost": round(pair_cost, 4),
+                            "min_alternative_cost": (None if min_alternative_cost is None
+                                                     else round(min_alternative_cost, 4)),
+                            "alternative_cheaper": (min_alternative_cost is not None
+                                                    and min_alternative_cost < pair_cost),
+                            "is_correct": result.ais.mmsi == true_mmsi,
+                            "vessel_has_ais": true_mmsi is not None,
+                            "true_mmsi_among_alternatives": (
                                 true_mmsi is not None
                                 and any(candidate.ais.mmsi == true_mmsi
                                         for candidate in close_alternative_ais)),
-                            "clase_ais": result.ais.ais_class,
-                            "edad_s": round(result.ais.age_s, 3),
-                            "stale": result.ais.is_stale,
+                            "ais_class": result.ais.ais_class,
+                            "age_s": round(result.ais.age_s, 3),
+                            "is_stale": result.ais.is_stale,
                         })
     return ambiguous_detail_rows, scenario_rows
 
@@ -174,7 +174,7 @@ def verify_against_experiment1(ambiguous_detail_rows, scenario_rows, group_keys)
     Lee ``runs/experimento1/resultados.csv`` y ``resumen.csv`` (hay que haber
     ejecutado antes el experimento 1) y, para cada (densidad, modo, retraso),
     compara el total de ambiguas, los seis casos semilla a semilla y la media
-    por escenario. Devuelve una fila por grupo; la columna ``coincide`` resume
+    por escenario. Devuelve una fila por grupo; la columna ``all_match`` resume
     si todo cuadra.
     """
     results_csv_rows = read_csv_rows("runs/experimento1/resultados.csv")
@@ -183,50 +183,51 @@ def verify_against_experiment1(ambiguous_detail_rows, scenario_rows, group_keys)
     for n_vessels, ais_delay_s, mode in group_keys:
         group_key = (n_vessels, ais_delay_s, mode)
         rerun_rows = [row for row in scenario_rows
-                      if (row["n_vessels"], row["retraso_s"], row["modo"]) == group_key]
+                      if (row["n_vessels"], row["ais_delay_s"], row["mode"]) == group_key]
         reference_rows = [row for row in results_csv_rows
-                          if (int(row["n_vessels"]), float(row["retraso_s"]), row["modo"])
+                          if (int(row["n_vessels"]), float(row["ais_delay_s"]), row["mode"])
                           == group_key]
-        rerun_ambiguous_total = sum(row["ambigua_correcta"] + row["ambigua_incorrecta"]
+        rerun_ambiguous_total = sum(row["ambiguous_right"] + row["ambiguous_wrong"]
                                     for row in rerun_rows)
         reference_ambiguous_total = sum(
-            int(row["ambigua_correcta"]) + int(row["ambigua_incorrecta"])
+            int(row["ambiguous_right"]) + int(row["ambiguous_wrong"])
             for row in reference_rows)
         # Coincidencia semilla a semilla de los seis casos.
-        reference_row_by_seed = {int(row["semilla"]): row for row in reference_rows}
+        reference_row_by_seed = {int(row["seed"]): row for row in reference_rows}
         outcomes_match_by_seed = all(
-            all(row[column] == int(reference_row_by_seed[row["semilla"]][column])
-                for column in experiment1.OUTCOMES + ("n_detecciones",))
+            all(row[column] == int(reference_row_by_seed[row["seed"]][column])
+                for column in experiment1.OUTCOMES + ("n_detections",))
             for row in rerun_rows)
         n_ambiguous_in_detail = sum(
             1 for detail_row in ambiguous_detail_rows
-            if (detail_row["n_vessels"], detail_row["retraso_s"], detail_row["modo"]) == group_key)
+            if (detail_row["n_vessels"], detail_row["ais_delay_s"], detail_row["mode"])
+            == group_key)
         # Media por escenario (como resumen.csv): ambigua = correcta + incorrecta.
-        rerun_rows_with_detections = [row for row in rerun_rows if row["n_detecciones"] > 0]
+        rerun_rows_with_detections = [row for row in rerun_rows if row["n_detections"] > 0]
         mean_pct_rerun = statistics.mean(
-            100 * (row["ambigua_correcta"] + row["ambigua_incorrecta"]) / row["n_detecciones"]
+            100 * (row["ambiguous_right"] + row["ambiguous_wrong"]) / row["n_detections"]
             for row in rerun_rows_with_detections)
         reference_summary_row = next(
             row for row in summary_csv_rows
-            if (int(row["n_vessels"]), float(row["retraso_s"]), row["modo"]) == group_key)
-        mean_pct_reference = (float(reference_summary_row["ambigua_correcta_media_pct"])
-                              + float(reference_summary_row["ambigua_incorrecta_media_pct"]))
+            if (int(row["n_vessels"]), float(row["ais_delay_s"]), row["mode"]) == group_key)
+        mean_pct_reference = (float(reference_summary_row["ambiguous_right_mean_pct"])
+                              + float(reference_summary_row["ambiguous_wrong_mean_pct"]))
         # Redondeos para que las tablas se lean (medias con 4 decimales); los cálculos
         # usan el valor sin redondear. 1e-9: tolerancia para comparar dos medias
         # calculadas por caminos distintos: solo absorbe errores de redondeo de la
         # coma flotante.
         verification_rows.append({
-            "n_vessels": n_vessels, "modo": mode, "retraso_s": ais_delay_s,
-            "ambiguas_rerun": rerun_ambiguous_total,
-            "ambiguas_resultados_csv": reference_ambiguous_total,
-            "ambiguas_en_detalle": n_ambiguous_in_detail,
-            "seis_casos_iguales_por_semilla": outcomes_match_by_seed,
-            "media_pct_rerun": round(mean_pct_rerun, 4),
-            "media_pct_resumen_csv": round(mean_pct_reference, 4),
-            "coincide": (rerun_ambiguous_total == reference_ambiguous_total
-                         == n_ambiguous_in_detail
-                         and outcomes_match_by_seed
-                         and abs(mean_pct_rerun - mean_pct_reference) < 1e-9),
+            "n_vessels": n_vessels, "mode": mode, "ais_delay_s": ais_delay_s,
+            "rerun_ambiguous_total": rerun_ambiguous_total,
+            "results_csv_ambiguous_total": reference_ambiguous_total,
+            "detail_ambiguous_total": n_ambiguous_in_detail,
+            "outcomes_match_by_seed": outcomes_match_by_seed,
+            "rerun_mean_pct": round(mean_pct_rerun, 4),
+            "summary_csv_mean_pct": round(mean_pct_reference, 4),
+            "all_match": (rerun_ambiguous_total == reference_ambiguous_total
+                          == n_ambiguous_in_detail
+                          and outcomes_match_by_seed
+                          and abs(mean_pct_rerun - mean_pct_reference) < 1e-9),
         })
     return verification_rows
 
@@ -243,59 +244,62 @@ def build_tables(ambiguous_detail_rows, scenario_rows, group_keys):
     for n_vessels, ais_delay_s, mode in group_keys:
         group_key = (n_vessels, ais_delay_s, mode)
         group_scenario_rows = [row for row in scenario_rows
-                               if (row["n_vessels"], row["retraso_s"], row["modo"]) == group_key]
+                               if (row["n_vessels"], row["ais_delay_s"], row["mode"]) == group_key]
         group_ambiguous_rows = [row for row in ambiguous_detail_rows
-                                if (row["n_vessels"], row["retraso_s"], row["modo"]) == group_key]
-        n_detections = sum(row["n_detecciones"] for row in group_scenario_rows)
+                                if (row["n_vessels"], row["ais_delay_s"], row["mode"])
+                                == group_key]
+        n_detections = sum(row["n_detections"] for row in group_scenario_rows)
         n_ambiguous = len(group_ambiguous_rows)
-        count_by_reasons = Counter(row["motivos"] for row in group_ambiguous_rows)
-        common_columns = {"n_vessels": n_vessels, "modo": mode, "retraso_s": ais_delay_s,
-                          "detecciones": n_detections, "ambiguas": n_ambiguous,
-                          "pct_ambiguas_sobre_det": round_percentage(n_ambiguous, n_detections)}
+        count_by_reasons = Counter(row["reasons"] for row in group_ambiguous_rows)
+        common_columns = {"n_vessels": n_vessels, "mode": mode, "ais_delay_s": ais_delay_s,
+                          "n_detections": n_detections, "n_ambiguous": n_ambiguous,
+                          "ambiguous_of_detections_pct": round_percentage(n_ambiguous,
+                                                                          n_detections)}
 
         reason_row = dict(common_columns)
         for combination in REASON_COMBINATIONS:
-            reason_row[f"solo_{combination}_pct"] = round_percentage(
+            reason_row[f"only_{combination}_pct"] = round_percentage(
                 count_by_reasons[combination], n_ambiguous)
         for letter in "ABO":
-            reason_row[f"al_menos_{letter}_pct"] = round_percentage(
-                sum(1 for row in group_ambiguous_rows if letter in row["motivos"]), n_ambiguous)
+            reason_row[f"at_least_{letter}_pct"] = round_percentage(
+                sum(1 for row in group_ambiguous_rows if letter in row["reasons"]), n_ambiguous)
         reason_table.append(reason_row)
 
-        rows_with_alternative = [row for row in group_ambiguous_rows if row["tipo_alternativa"]]
+        rows_with_alternative = [row for row in group_ambiguous_rows if row["alternative_type"]]
         n_with_alternative = len(rows_with_alternative)
-        ages_s = [row["edad_s"] for row in group_ambiguous_rows]
+        ages_s = [row["age_s"] for row in group_ambiguous_rows]
         breakdown_row = dict(common_columns)
         # Redondeos para que las tablas se lean (edades con 1 decimal).
         breakdown_row.update({
-            "con_alternativa": n_with_alternative,
-            "alt_otro_AIS_pct": round_percentage(
-                sum(row["tipo_alternativa"] == "otro_AIS" for row in rows_with_alternative),
+            "n_with_alternative": n_with_alternative,
+            "alternative_other_ais_pct": round_percentage(
+                sum(row["alternative_type"] == "other_ais" for row in rows_with_alternative),
                 n_with_alternative),
-            "alt_otra_det_pct": round_percentage(
-                sum(row["tipo_alternativa"] == "otra_deteccion" for row in rows_with_alternative),
+            "alternative_other_detection_pct": round_percentage(
+                sum(row["alternative_type"] == "other_detection"
+                    for row in rows_with_alternative),
                 n_with_alternative),
-            "alt_ambas_pct": round_percentage(
-                sum(row["tipo_alternativa"] == "ambas" for row in rows_with_alternative),
+            "alternative_both_pct": round_percentage(
+                sum(row["alternative_type"] == "both" for row in rows_with_alternative),
                 n_with_alternative),
-            "alt_mas_barata_pct": round_percentage(
-                sum(row["alternativa_mas_barata"] for row in rows_with_alternative),
+            "alternative_cheaper_pct": round_percentage(
+                sum(row["alternative_cheaper"] for row in rows_with_alternative),
                 n_with_alternative),
-            "correctas_pct": round_percentage(
-                sum(row["correcta"] for row in group_ambiguous_rows), n_ambiguous),
-            "incorrectas_pct": round_percentage(
-                sum(not row["correcta"] for row in group_ambiguous_rows), n_ambiguous),
-            "barco_con_ais_pct": round_percentage(
-                sum(row["barco_con_ais"] for row in group_ambiguous_rows), n_ambiguous),
-            "barco_sin_ais_pct": round_percentage(
-                sum(not row["barco_con_ais"] for row in group_ambiguous_rows), n_ambiguous),
-            "clase_A_pct": round_percentage(
-                sum(row["clase_ais"] == "A" for row in group_ambiguous_rows), n_ambiguous),
-            "clase_B_pct": round_percentage(
-                sum(row["clase_ais"] == "B" for row in group_ambiguous_rows), n_ambiguous),
-            "edad_mediana_s": round(statistics.median(ages_s), 1) if ages_s else None,
-            "edad_min_s": round(min(ages_s), 1) if ages_s else None,
-            "edad_max_s": round(max(ages_s), 1) if ages_s else None,
+            "correct_pct": round_percentage(
+                sum(row["is_correct"] for row in group_ambiguous_rows), n_ambiguous),
+            "incorrect_pct": round_percentage(
+                sum(not row["is_correct"] for row in group_ambiguous_rows), n_ambiguous),
+            "vessel_with_ais_pct": round_percentage(
+                sum(row["vessel_has_ais"] for row in group_ambiguous_rows), n_ambiguous),
+            "vessel_without_ais_pct": round_percentage(
+                sum(not row["vessel_has_ais"] for row in group_ambiguous_rows), n_ambiguous),
+            "class_A_pct": round_percentage(
+                sum(row["ais_class"] == "A" for row in group_ambiguous_rows), n_ambiguous),
+            "class_B_pct": round_percentage(
+                sum(row["ais_class"] == "B" for row in group_ambiguous_rows), n_ambiguous),
+            "median_age_s": round(statistics.median(ages_s), 1) if ages_s else None,
+            "min_age_s": round(min(ages_s), 1) if ages_s else None,
+            "max_age_s": round(max(ages_s), 1) if ages_s else None,
         })
         breakdown_table.append(breakdown_row)
 
@@ -303,27 +307,27 @@ def build_tables(ambiguous_detail_rows, scenario_rows, group_keys):
         # % con clase B y edad mediana (con 1 decimal, como en el desglose).
         for combination in REASON_COMBINATIONS:
             combination_rows = [row for row in group_ambiguous_rows
-                                if row["motivos"] == combination]
+                                if row["reasons"] == combination]
             if not combination_rows:
                 continue
             n_combination = len(combination_rows)
             cross_table.append({
-                "n_vessels": n_vessels, "modo": mode, "retraso_s": ais_delay_s,
-                "motivos": combination, "ambiguas": n_combination,
-                "pct_de_ambiguas": round_percentage(n_combination, n_ambiguous),
-                "correctas_pct": round_percentage(
-                    sum(row["correcta"] for row in combination_rows), n_combination),
-                "barco_sin_ais_pct": round_percentage(
-                    sum(not row["barco_con_ais"] for row in combination_rows), n_combination),
-                "mmsi_real_entre_alternativas_pct_de_incorrectas_con_ais": round_percentage(
-                    sum(row["mmsi_real_entre_alternativas"] for row in combination_rows
-                        if not row["correcta"] and row["barco_con_ais"]),
+                "n_vessels": n_vessels, "mode": mode, "ais_delay_s": ais_delay_s,
+                "reasons": combination, "n_ambiguous": n_combination,
+                "share_of_ambiguous_pct": round_percentage(n_combination, n_ambiguous),
+                "correct_pct": round_percentage(
+                    sum(row["is_correct"] for row in combination_rows), n_combination),
+                "vessel_without_ais_pct": round_percentage(
+                    sum(not row["vessel_has_ais"] for row in combination_rows), n_combination),
+                "true_mmsi_among_alternatives_of_wrong_with_ais_pct": round_percentage(
+                    sum(row["true_mmsi_among_alternatives"] for row in combination_rows
+                        if not row["is_correct"] and row["vessel_has_ais"]),
                     sum(1 for row in combination_rows
-                        if not row["correcta"] and row["barco_con_ais"])),
-                "clase_B_pct": round_percentage(
-                    sum(row["clase_ais"] == "B" for row in combination_rows), n_combination),
-                "edad_mediana_s": round(
-                    statistics.median(row["edad_s"] for row in combination_rows), 1),
+                        if not row["is_correct"] and row["vessel_has_ais"])),
+                "class_B_pct": round_percentage(
+                    sum(row["ais_class"] == "B" for row in combination_rows), n_combination),
+                "median_age_s": round(
+                    statistics.median(row["age_s"] for row in combination_rows), 1),
             })
     return reason_table, breakdown_table, cross_table
 

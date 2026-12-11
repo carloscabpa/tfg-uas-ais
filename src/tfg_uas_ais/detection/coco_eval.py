@@ -283,7 +283,7 @@ def compute_recall_by_subcategory(
     Regla exacta en ``SUBCATEGORY_RECALL_RULE`` (``match_one_to_one``).
     Se programa aparte porque COCOeval no informa por subcategoría de la verdad.
 
-    Devuelve ``{nombre: {"n_verdad", "n_detectadas", "recall"}}``; ``recall``
+    Devuelve ``{nombre: {"n_true", "n_detected", "recall"}}``; ``recall``
     es ``None`` si no hay cajas verdaderas de esa subcategoría.
     """
     true_boxes_by_image = group_by_image(merged_ground_truth["annotations"])
@@ -302,8 +302,8 @@ def compute_recall_by_subcategory(
 
     return {
         subcategory_name: {
-            "n_verdad": true_count_by_category[category_id],
-            "n_detectadas": detected_count_by_category[category_id],
+            "n_true": true_count_by_category[category_id],
+            "n_detected": detected_count_by_category[category_id],
             "recall": (
                 detected_count_by_category[category_id] / true_count_by_category[category_id]
                 if true_count_by_category[category_id]

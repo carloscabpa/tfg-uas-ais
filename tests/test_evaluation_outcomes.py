@@ -77,16 +77,16 @@ def make_counts_with_only(outcome, count=1):
 
 
 @pytest.mark.parametrize("category, detection_id, chosen_mmsi, expected_outcome", [
-    ("compatible", DETECTION_WITH_AIS, MMSI_A1, "acierto"),
-    ("ambigua", DETECTION_WITH_AIS, MMSI_A1, "ambigua_correcta"),
-    ("ambigua", DETECTION_WITH_AIS, MMSI_A2, "ambigua_incorrecta"),  # barco con AIS, otro MMSI
+    ("compatible", DETECTION_WITH_AIS, MMSI_A1, "compatible_right"),
+    ("ambigua", DETECTION_WITH_AIS, MMSI_A1, "ambiguous_right"),
+    ("ambigua", DETECTION_WITH_AIS, MMSI_A2, "ambiguous_wrong"),  # barco con AIS, otro MMSI
     # barco sin AIS, cualquier MMSI
-    ("ambigua", DETECTION_WITHOUT_AIS, MMSI_A1, "ambigua_incorrecta"),
-    ("compatible", DETECTION_WITH_AIS, MMSI_A2, "error_peligroso"),  # barco con AIS, otro MMSI
+    ("ambigua", DETECTION_WITHOUT_AIS, MMSI_A1, "ambiguous_wrong"),
+    ("compatible", DETECTION_WITH_AIS, MMSI_A2, "compatible_wrong"),  # barco con AIS, otro MMSI
     # barco sin AIS, cualquier MMSI
-    ("compatible", DETECTION_WITHOUT_AIS, MMSI_A1, "error_peligroso"),
-    ("deteccion_sin_ais", DETECTION_WITH_AIS, None, "falsa_alarma"),
-    ("deteccion_sin_ais", DETECTION_WITHOUT_AIS, None, "discrepancia_correcta"),
+    ("compatible", DETECTION_WITHOUT_AIS, MMSI_A1, "compatible_wrong"),
+    ("deteccion_sin_ais", DETECTION_WITH_AIS, None, "no_ais_wrong"),
+    ("deteccion_sin_ais", DETECTION_WITHOUT_AIS, None, "no_ais_right"),
 ])
 def test_cada_caso_de_la_tabla(category, detection_id, chosen_mmsi, expected_outcome):
     """Cada combinación (barco real, decisión del sistema) cae en su caso y solo en él."""
@@ -116,7 +116,7 @@ def test_ais_sin_deteccion_no_cuenta():
     ]
     outcome_counts, n_detections = count_detection_outcomes(
         results, {DETECTION_WITH_AIS: MMSI_A1})
-    assert outcome_counts == make_counts_with_only("acierto")
+    assert outcome_counts == make_counts_with_only("compatible_right")
     assert n_detections == 1
 
 
@@ -127,8 +127,8 @@ def test_varias_detecciones_suman_su_numero():
         make_result("deteccion_sin_ais", DETECTION_WITHOUT_AIS),
     ]
     outcome_counts, n_detections = count_detection_outcomes(results, TRUE_MMSI_BY_DETECTION)
-    assert outcome_counts["acierto"] == 1
-    assert outcome_counts["discrepancia_correcta"] == 1
+    assert outcome_counts["compatible_right"] == 1
+    assert outcome_counts["no_ais_right"] == 1
     assert sum(outcome_counts.values()) == n_detections == 2
 
 
@@ -219,7 +219,7 @@ def test_con_ais_obsoleto_no_hay_compatibles(seed):
     """
     config = replace(ScenarioConfig(), ais_delay_s=AISConfig().stale_after_s)
     _, outcome_counts, _ = run_simulated_core(config, seed)
-    assert outcome_counts["acierto"] == 0
-    assert outcome_counts["error_peligroso"] == 0
+    assert outcome_counts["compatible_right"] == 0
+    assert outcome_counts["compatible_wrong"] == 0
     # Sí hay parejas (todas ambiguas): el test no pasa por falta de parejas.
-    assert outcome_counts["ambigua_correcta"] + outcome_counts["ambigua_incorrecta"] > 0
+    assert outcome_counts["ambiguous_right"] + outcome_counts["ambiguous_wrong"] > 0
