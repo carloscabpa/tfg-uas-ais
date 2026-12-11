@@ -13,9 +13,9 @@ imágenes de la validación de SeaDronesSee, elegidas con un criterio fijo:
 - ``falsos_positivos``: la imagen con más predicciones sin pareja (empate:
   menor ``image_id``).
 
-Solo se dibujan y cuentan las predicciones con confianza ≥ ``UMBRAL_CONF_DIBUJO``.
+Solo se dibujan y cuentan las predicciones con confianza ≥ ``DRAWING_CONFIDENCE_THRESHOLD``.
 Una embarcación está «detectada» si se empareja con una de ellas según la
-regla de ``coco_eval.emparejar_uno_a_uno`` (IoU ≥ 0,5, uno a uno).
+regla de ``coco_eval.match_one_to_one`` (IoU ≥ 0,5, uno a uno).
 
 Colores: verdad en verde (continua si se detecta, discontinua si no) y
 predicciones en rojo.
@@ -36,147 +36,203 @@ from matplotlib.patches import Rectangle
 from PIL import Image
 
 # scripts/ está en las rutas de búsqueda de Python al ejecutar un script de esa carpeta.
-from linea_base_yolo import CARPETA_IMAGENES, CARPETA_SALIDA, IMGSZ_POR_DEFECTO, RUTA_VERDAD
+from linea_base_yolo import DEFAULT_IMGSZ, GROUND_TRUTH_PATH, IMAGES_DIR, OUTPUT_DIR
 from tfg_uas_ais.detection.coco_eval import (
-    agrupar_por_imagen,
-    emparejar_uno_a_uno,
-    fusionar_embarcaciones,
+    group_by_image,
+    match_one_to_one,
+    merge_vessel_categories,
 )
 
-UMBRAL_CONF_DIBUJO = 0.25  # confianza mínima para dibujar (valor por defecto de Ultralytics)
+# Confianza mínima para dibujar: el valor por defecto de Ultralytics al predecir
+# (default.yaml); por debajo, el dibujo se llenaría de cajas dudosas.
+DRAWING_CONFIDENCE_THRESHOLD = 0.25
 # COCOeval considera small un área en [0, 32²], con los dos extremos incluidos.
-AREA_MAXIMA_SMALL = 32**2
-# La imagen de fondo se reduce a este ancho para que el PDF no pese decenas de MB;
-# las cajas se dibujan en píxeles de la imagen original (parámetro extent).
-ANCHO_MAXIMO_FONDO_PX = 1920
-COLOR_VERDAD = "#1a9641"
-COLOR_PREDICCION = "#d7191c"
+COCO_SMALL_MAX_AREA_PX2 = 32**2
+# Lado más largo, en píxeles, al que se reduce la imagen de fondo para que el PDF
+# no pese decenas de MB; las cajas se dibujan en píxeles de la imagen original
+# (parámetro extent). 1920 px: el ancho de una pantalla Full HD, suficiente para
+# ver los barcos a página completa (decisión nuestra).
+MAX_BACKGROUND_SIDE_PX = 1920
+GROUND_TRUTH_COLOR = "#1a9641"
+PREDICTION_COLOR = "#d7191c"
 
 
-def resumen_por_imagen(verdad_fusionada, predicciones, umbral_conf):
+def summarize_by_image(merged_ground_truth, predictions, confidence_threshold):
     """Para cada imagen: qué cajas verdaderas se detectan y cuántos aciertos, pérdidas y FP hay.
 
-    Devuelve ``{image_id: {"detectada", "n_aciertos", "n_perdidas",
-    "n_perdidas_small", "n_falsos_positivos"}}`` para **todas** las imágenes
-    de la verdad. ``detectada`` es una lista de booleanos en el orden de las
+    Devuelve ``{image_id: {"was_detected", "n_detected", "n_missed",
+    "n_missed_small", "n_false_positives"}}`` para **todas** las imágenes
+    de la verdad. ``was_detected`` es una lista de booleanos en el orden de las
     anotaciones de esa imagen.
     """
-    verdad_por_imagen = agrupar_por_imagen(verdad_fusionada["annotations"])
-    seguras = [p for p in predicciones if p["score"] >= umbral_conf]
-    predicciones_por_imagen = agrupar_por_imagen(seguras)
+    true_boxes_by_image = group_by_image(merged_ground_truth["annotations"])
+    confident_predictions = [
+        prediction for prediction in predictions if prediction["score"] >= confidence_threshold
+    ]
+    predictions_by_image = group_by_image(confident_predictions)
 
-    resumen = {}
-    for imagen in verdad_fusionada["images"]:
-        image_id = imagen["id"]
-        cajas = verdad_por_imagen.get(image_id, [])
-        predichas = predicciones_por_imagen.get(image_id, [])
-        detectada = emparejar_uno_a_uno(predichas, cajas)
-        n_aciertos = sum(detectada)
-        resumen[image_id] = {
-            "detectada": detectada,
-            "n_aciertos": n_aciertos,
-            "n_perdidas": len(cajas) - n_aciertos,
-            "n_perdidas_small": sum(
-                1 for caja, si in zip(cajas, detectada) if not si and caja["area"] <= AREA_MAXIMA_SMALL
+    summary_by_image = {}
+    for image in merged_ground_truth["images"]:
+        image_id = image["id"]
+        true_boxes = true_boxes_by_image.get(image_id, [])
+        image_predictions = predictions_by_image.get(image_id, [])
+        was_detected = match_one_to_one(image_predictions, true_boxes)
+        n_detected = sum(was_detected)
+        summary_by_image[image_id] = {
+            "was_detected": was_detected,
+            "n_detected": n_detected,
+            "n_missed": len(true_boxes) - n_detected,
+            "n_missed_small": sum(
+                1
+                for true_box, box_was_detected in zip(true_boxes, was_detected)
+                if not box_was_detected and true_box["area"] <= COCO_SMALL_MAX_AREA_PX2
             ),
             # Uno a uno: cada acierto consume exactamente una predicción.
-            "n_falsos_positivos": len(predichas) - n_aciertos,
+            "n_false_positives": len(image_predictions) - n_detected,
         }
-    return resumen
+    return summary_by_image
 
 
-def elegir_ejemplos(resumen):
+def choose_example_images(summary_by_image):
     """Elige el ``image_id`` de cada ejemplo según los criterios del docstring del módulo.
 
     ``max`` con una tupla compara primero el criterio principal y después los
     desempates; ``-image_id`` hace que, a igualdad, gane el id menor.
     """
+    # Las claves de los criterios forman el nombre del fichero de la figura y la
+    # memoria los usa: no traducirlas.
     return {
         "aciertos": max(
-            resumen, key=lambda i: (resumen[i]["n_aciertos"], -resumen[i]["n_perdidas"], -i)
+            summary_by_image,
+            key=lambda image_id: (
+                summary_by_image[image_id]["n_detected"],
+                -summary_by_image[image_id]["n_missed"],
+                -image_id,
+            ),
         ),
-        "pequenas_perdidas": max(resumen, key=lambda i: (resumen[i]["n_perdidas_small"], -i)),
-        "falsos_positivos": max(resumen, key=lambda i: (resumen[i]["n_falsos_positivos"], -i)),
+        "pequenas_perdidas": max(
+            summary_by_image,
+            key=lambda image_id: (summary_by_image[image_id]["n_missed_small"], -image_id),
+        ),
+        "falsos_positivos": max(
+            summary_by_image,
+            key=lambda image_id: (summary_by_image[image_id]["n_false_positives"], -image_id),
+        ),
     }
 
 
-def dibujar_ejemplo(ruta_imagen, cajas_verdad, detectada, predicciones, titulo, ruta_sin_extension):
+def draw_example(image_path, true_boxes, was_detected, predictions, title, path_without_suffix):
     """Dibuja la imagen con sus cajas y la guarda en PNG y PDF.
 
-    ``cajas_verdad`` y ``predicciones`` en formato COCO (``bbox`` = [x, y, ancho, alto]).
+    ``true_boxes`` y ``predictions`` en formato COCO (``bbox`` = [x, y, ancho, alto]).
     """
-    with Image.open(ruta_imagen) as original:
-        ancho, alto = original.size
-        fondo = original.convert("RGB")
-    fondo.thumbnail((ANCHO_MAXIMO_FONDO_PX, ANCHO_MAXIMO_FONDO_PX))
+    # Tamaños, grosores y posiciones elegidos a ojo (decisión nuestra) para que
+    # la figura se lea bien en la memoria; no afectan a los datos. La caja de la
+    # verdad, más gruesa que la de la predicción, para que se vean las dos
+    # cuando coinciden.
+    with Image.open(image_path) as original_image:
+        image_width_px, image_height_px = original_image.size
+        background = original_image.convert("RGB")
+    background.thumbnail((MAX_BACKGROUND_SIDE_PX, MAX_BACKGROUND_SIDE_PX))
 
-    figura = Figure(figsize=(12, 12 * alto / ancho + 0.6))
-    ejes = figura.add_subplot()
+    figure = Figure(figsize=(12, 12 * image_height_px / image_width_px + 0.6))
+    panel = figure.add_subplot()
     # extent: el fondo reducido ocupa las coordenadas de la imagen original.
-    ejes.imshow(fondo, extent=(0, ancho, alto, 0))
-    for caja, si in zip(cajas_verdad, detectada):
-        x, y, w, h = caja["bbox"]
-        ejes.add_patch(
-            Rectangle((x, y), w, h, fill=False, edgecolor=COLOR_VERDAD, linewidth=1.8,
-                      linestyle="-" if si else "--")
+    panel.imshow(background, extent=(0, image_width_px, image_height_px, 0))
+    for true_box, box_was_detected in zip(true_boxes, was_detected):
+        box_left_px, box_top_px, box_width_px, box_height_px = true_box["bbox"]
+        panel.add_patch(
+            Rectangle(
+                (box_left_px, box_top_px),
+                box_width_px,
+                box_height_px,
+                fill=False,
+                edgecolor=GROUND_TRUTH_COLOR,
+                linewidth=1.8,
+                linestyle="-" if box_was_detected else "--",
+            )
         )
-    for prediccion in predicciones:
-        x, y, w, h = prediccion["bbox"]
-        ejes.add_patch(Rectangle((x, y), w, h, fill=False, edgecolor=COLOR_PREDICCION, linewidth=1.0))
-    ejes.set_xlim(0, ancho)
-    ejes.set_ylim(alto, 0)
-    ejes.axis("off")
-    ejes.set_title(titulo, fontsize=10)
-    ejes.legend(
+    for prediction in predictions:
+        box_left_px, box_top_px, box_width_px, box_height_px = prediction["bbox"]
+        panel.add_patch(
+            Rectangle(
+                (box_left_px, box_top_px),
+                box_width_px,
+                box_height_px,
+                fill=False,
+                edgecolor=PREDICTION_COLOR,
+                linewidth=1.0,
+            )
+        )
+    panel.set_xlim(0, image_width_px)
+    panel.set_ylim(image_height_px, 0)
+    panel.axis("off")
+    panel.set_title(title, fontsize=10)
+    panel.legend(
         handles=[
-            Line2D([], [], color=COLOR_VERDAD, linestyle="-", label="Verdad detectada"),
-            Line2D([], [], color=COLOR_VERDAD, linestyle="--", label="Verdad no detectada"),
-            Line2D([], [], color=COLOR_PREDICCION, label=f"Predicción (conf ≥ {UMBRAL_CONF_DIBUJO})"),
+            Line2D([], [], color=GROUND_TRUTH_COLOR, linestyle="-", label="Verdad detectada"),
+            Line2D([], [], color=GROUND_TRUTH_COLOR, linestyle="--", label="Verdad no detectada"),
+            Line2D(
+                [],
+                [],
+                color=PREDICTION_COLOR,
+                label=f"Predicción (conf ≥ {DRAWING_CONFIDENCE_THRESHOLD})",
+            ),
         ],
         loc="lower right",
         fontsize=8,
     )
-    figura.tight_layout()
-    ruta_sin_extension.parent.mkdir(parents=True, exist_ok=True)
-    figura.savefig(ruta_sin_extension.with_suffix(".png"), dpi=150)
-    figura.savefig(ruta_sin_extension.with_suffix(".pdf"))
+    figure.tight_layout()
+    path_without_suffix.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(path_without_suffix.with_suffix(".png"), dpi=150)
+    figure.savefig(path_without_suffix.with_suffix(".pdf"))
 
 
 def main():
-    analizador = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    analizador.add_argument("--imgsz", type=int, default=IMGSZ_POR_DEFECTO)
-    imgsz = analizador.parse_args().imgsz
+    """Lee la verdad y las predicciones guardadas, elige las tres imágenes de ejemplo
+    y las dibuja.
+    """
+    argument_parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argument_parser.add_argument("--imgsz", type=int, default=DEFAULT_IMGSZ)
+    imgsz = argument_parser.parse_args().imgsz
 
-    carpeta = CARPETA_SALIDA / f"imgsz{imgsz}"
-    verdad, _ = fusionar_embarcaciones(json.loads(RUTA_VERDAD.read_text(encoding="utf-8")))
-    predicciones = json.loads((carpeta / "predicciones.json").read_text(encoding="utf-8"))
-
-    resumen = resumen_por_imagen(verdad, predicciones, UMBRAL_CONF_DIBUJO)
-    ejemplos = elegir_ejemplos(resumen)
-
-    imagenes = {imagen["id"]: imagen for imagen in verdad["images"]}
-    verdad_por_imagen = agrupar_por_imagen(verdad["annotations"])
-    predicciones_por_imagen = agrupar_por_imagen(
-        [p for p in predicciones if p["score"] >= UMBRAL_CONF_DIBUJO]
+    run_dir = OUTPUT_DIR / f"imgsz{imgsz}"
+    ground_truth, _ = merge_vessel_categories(
+        json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
     )
-    for criterio, image_id in ejemplos.items():
-        datos = resumen[image_id]
-        nombre = imagenes[image_id]["file_name"]
-        titulo = (
-            f"{nombre} (imgsz {imgsz}) · embarcaciones: {len(datos['detectada'])}, "
-            f"detectadas {datos['n_aciertos']}, perdidas {datos['n_perdidas']} "
-            f"(small {datos['n_perdidas_small']}) · falsos positivos: {datos['n_falsos_positivos']}"
+    predictions = json.loads((run_dir / "predicciones.json").read_text(encoding="utf-8"))
+
+    summary_by_image = summarize_by_image(ground_truth, predictions, DRAWING_CONFIDENCE_THRESHOLD)
+    example_image_id_by_criterion = choose_example_images(summary_by_image)
+
+    image_by_id = {image["id"]: image for image in ground_truth["images"]}
+    true_boxes_by_image = group_by_image(ground_truth["annotations"])
+    predictions_by_image = group_by_image(
+        [
+            prediction
+            for prediction in predictions
+            if prediction["score"] >= DRAWING_CONFIDENCE_THRESHOLD
+        ]
+    )
+    for criterion, image_id in example_image_id_by_criterion.items():
+        image_summary = summary_by_image[image_id]
+        file_name = image_by_id[image_id]["file_name"]
+        title = (
+            f"{file_name} (imgsz {imgsz}) · embarcaciones: {len(image_summary['was_detected'])}, "
+            f"detectadas {image_summary['n_detected']}, perdidas {image_summary['n_missed']} "
+            f"(small {image_summary['n_missed_small']}) · falsos positivos: "
+            f"{image_summary['n_false_positives']}"
         )
-        print(f"{criterio}: {titulo}")
-        dibujar_ejemplo(
-            CARPETA_IMAGENES / nombre,
-            verdad_por_imagen.get(image_id, []),
-            datos["detectada"],
-            predicciones_por_imagen.get(image_id, []),
-            titulo,
-            carpeta / "figuras" / f"ejemplo_{criterio}",
+        print(f"{criterion}: {title}")
+        draw_example(
+            IMAGES_DIR / file_name,
+            true_boxes_by_image.get(image_id, []),
+            image_summary["was_detected"],
+            predictions_by_image.get(image_id, []),
+            title,
+            run_dir / "figuras" / f"ejemplo_{criterion}",
         )
-    print(f"Figuras en {carpeta / 'figuras'}/")
+    print(f"Figuras en {run_dir / 'figuras'}/")
 
 
 if __name__ == "__main__":

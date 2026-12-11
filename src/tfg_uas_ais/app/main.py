@@ -10,7 +10,7 @@ import streamlit as st
 from PIL import Image
 from ultralytics import YOLO
 
-from tfg_uas_ais.detection.coco_eval import indice_de_clase
+from tfg_uas_ais.detection.coco_eval import find_class_index
 from tfg_uas_ais.detection.model_file import MODEL_CLASS_NAME, MODEL_PATH, require_model_file
 
 
@@ -34,7 +34,7 @@ except FileNotFoundError as missing_file_error:
 modelo = cargar_modelo()
 # Posición de la clase de barco en la lista de clases del modelo. Se busca por
 # su nombre porque esa posición cambia si se afina el modelo con otras clases.
-class_index = indice_de_clase(modelo.names, MODEL_CLASS_NAME)
+class_index = find_class_index(modelo.names, MODEL_CLASS_NAME)
 
 archivo = st.file_uploader("Sube una imagen", type=["jpg", "jpeg", "png"])
 

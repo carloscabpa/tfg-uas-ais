@@ -27,75 +27,104 @@ from importlib.metadata import version
 from pathlib import Path
 
 from tfg_uas_ais.detection.coco_eval import (
-    REGLA_RECALL_SUBCATEGORIA,
-    evaluar_coco,
-    fusionar_embarcaciones,
-    ids_por_nombre,
-    indice_de_clase,
-    predicciones_a_coco,
-    recall_por_subcategoria,
+    SUBCATEGORY_RECALL_RULE,
+    build_image_id_by_file_name,
+    compute_recall_by_subcategory,
+    convert_predictions_to_coco,
+    evaluate_coco,
+    find_class_index,
+    merge_vessel_categories,
 )
 from tfg_uas_ais.detection.model_file import MODEL_CLASS_NAME, MODEL_PATH, require_model_file
 
 # --- Configuración (rutas relativas a la raíz del repo) ---
 # La ruta de los pesos (MODEL_PATH) y la clase que se toma como «embarcación»
 # (MODEL_CLASS_NAME) vienen de detection/model_file.py, compartidas con la app.
-CARPETA_DATASET = Path("data/SeaDronesSee_v2/Compressed Version")
-RUTA_VERDAD = CARPETA_DATASET / "annotations" / "instances_val.json"
-CARPETA_IMAGENES = CARPETA_DATASET / "images" / "val"
-CARPETA_SALIDA = Path("runs/linea_base_yolo")
+DATASET_DIR = Path("data/SeaDronesSee_v2/Compressed Version")
+GROUND_TRUTH_PATH = DATASET_DIR / "annotations" / "instances_val.json"
+IMAGES_DIR = DATASET_DIR / "images" / "val"
+OUTPUT_DIR = Path("runs/linea_base_yolo")
 
-IMGSZ_POR_DEFECTO = 640  # lado largo de la imagen que ve la red (línea base)
-CONF = 0.001  # umbral de confianza bajo: lo habitual para calcular la mAP
-MAX_DET = 300  # máximo de detecciones por imagen (valor por defecto de Ultralytics)
+# Lado largo de la imagen que ve la red, en píxeles (línea base): es el valor por
+# defecto de Ultralytics (default.yaml). Antes de pasar la imagen a la red,
+# Ultralytics la reduce hasta que su lado largo mide eso, así que, por ejemplo,
+# un barco de 20 px en una foto de 5456 px queda en unos 2 px; por eso se prueba
+# también 1280.
+DEFAULT_IMGSZ = 640
+# Umbral de confianza muy bajo: se guardan casi todas las cajas, porque la AP se
+# calcula recorriendo todos los niveles de confianza. Es el valor que usa
+# Ultralytics al validar (default.yaml: predict = 0,25, val = 0,001).
+CONFIDENCE_THRESHOLD = 0.001
+# Máximo de detecciones por imagen (valor por defecto de Ultralytics, default.yaml).
+MAX_DETECTIONS_PER_IMAGE = 300
 DEVICE = "mps"  # GPU de Apple
-CADA_CUANTAS_IMAGENES_INFORMAR = 100
+# Cada 100 imágenes se imprime cuánto lleva; con 1.547 imágenes, unas 15 líneas
+# (decisión nuestra).
+PROGRESS_EVERY_N_IMAGES = 100
 
 
-def inferir(modelo, rutas, id_por_nombre, id_clase, imgsz, conf, max_det, device):
-    """Ejecuta el detector sobre ``rutas`` y devuelve las predicciones en formato COCO.
+def run_inference(
+    model,
+    image_paths,
+    image_id_by_file_name,
+    class_index,
+    imgsz,
+    confidence_threshold,
+    max_detections,
+    device,
+):
+    """Ejecuta el detector sobre ``image_paths`` y devuelve las predicciones en formato COCO.
 
     - Una llamada a ``predict`` por imagen, con una sola ruta. Si se le pasa
       una **lista** de rutas, Ultralytics decodifica todas las imágenes en
       memoria a la vez y las trata como un único lote (``autocast_list`` y
       ``LoadPilAndNumpy`` en ``ultralytics/data/``): con 1.547 imágenes de
       hasta 5456×3632 px el sistema mata el proceso por falta de memoria.
-    - ``classes=[id_clase]``: solo la clase ``boat``.
+    - ``classes=[class_index]``: solo la clase ``boat``.
     - El ``image_id`` se obtiene del nombre del fichero de cada resultado
-      (``resultado.path``), no del orden de las imágenes.
+      (``yolo_result.path``), no del orden de las imágenes.
     """
-    predicciones = []
-    inicio = time.perf_counter()
-    for numero, ruta in enumerate(rutas, start=1):
-        resultados = modelo.predict(
-            source=str(ruta),
+    predictions = []
+    start_time_s = time.perf_counter()
+    for image_number, image_path in enumerate(image_paths, start=1):
+        yolo_results = model.predict(
+            source=str(image_path),
             imgsz=imgsz,
-            conf=conf,
-            max_det=max_det,
-            classes=[id_clase],
+            conf=confidence_threshold,
+            max_det=max_detections,
+            classes=[class_index],
             device=device,
             save=False,
             verbose=False,
         )
-        if len(resultados) != 1:
-            raise ValueError(f"{ruta}: se esperaba un resultado y hay {len(resultados)}")
-        resultado = resultados[0]
-        nombre = Path(resultado.path).name
-        if nombre not in id_por_nombre:
-            raise ValueError(f"La imagen {nombre} no está en la verdad")
+        if len(yolo_results) != 1:
+            raise ValueError(f"{image_path}: se esperaba un resultado y hay {len(yolo_results)}")
+        yolo_result = yolo_results[0]
+        file_name = Path(yolo_result.path).name
+        if file_name not in image_id_by_file_name:
+            raise ValueError(f"La imagen {file_name} no está en la verdad")
         # tolist() sirve tanto para tensores de PyTorch como para arrays de NumPy.
-        predicciones += predicciones_a_coco(
-            id_por_nombre[nombre], resultado.boxes.xyxy.tolist(), resultado.boxes.conf.tolist()
+        predictions += convert_predictions_to_coco(
+            image_id_by_file_name[file_name],
+            yolo_result.boxes.xyxy.tolist(),
+            yolo_result.boxes.conf.tolist(),
         )
-        if numero % CADA_CUANTAS_IMAGENES_INFORMAR == 0:
-            print(f"  {numero}/{len(rutas)} imágenes, {time.perf_counter() - inicio:.0f} s")
-    return predicciones
+        if image_number % PROGRESS_EVERY_N_IMAGES == 0:
+            print(
+                f"  {image_number}/{len(image_paths)} imágenes, "
+                f"{time.perf_counter() - start_time_s:.0f} s"
+            )
+    return predictions
 
 
 def main():
-    analizador = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    analizador.add_argument("--imgsz", type=int, default=IMGSZ_POR_DEFECTO)
-    imgsz = analizador.parse_args().imgsz
+    """Lee la verdad, ejecuta el detector sobre todas las imágenes de validación,
+    calcula las métricas y guarda ``predicciones.json`` y ``metricas.json``.
+    """
+    argument_parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # imgsz: nombre que usa Ultralytics para el lado largo de la imagen, en píxeles.
+    argument_parser.add_argument("--imgsz", type=int, default=DEFAULT_IMGSZ)
+    imgsz = argument_parser.parse_args().imgsz
 
     # Ultralytics se importa aquí (y no arriba) para que los tests puedan
     # importar este script sin cargar PyTorch.
@@ -103,40 +132,52 @@ def main():
 
     require_model_file(MODEL_PATH)
 
-    verdad_original = json.loads(RUTA_VERDAD.read_text(encoding="utf-8"))
-    verdad, n_areas_calculadas = fusionar_embarcaciones(verdad_original)
-    id_por_nombre = ids_por_nombre(verdad)
-    rutas = [CARPETA_IMAGENES / imagen["file_name"] for imagen in verdad["images"]]
+    original_ground_truth = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
+    ground_truth, n_computed_areas = merge_vessel_categories(original_ground_truth)
+    image_id_by_file_name = build_image_id_by_file_name(ground_truth)
+    image_paths = [IMAGES_DIR / image["file_name"] for image in ground_truth["images"]]
 
-    modelo = YOLO(str(MODEL_PATH))
-    id_clase = indice_de_clase(modelo.names, MODEL_CLASS_NAME)
+    model = YOLO(str(MODEL_PATH))
+    class_index = find_class_index(model.names, MODEL_CLASS_NAME)
 
-    print(f"Inferencia: {len(rutas)} imágenes, imgsz={imgsz}, conf={CONF}, device={DEVICE}")
-    inicio = time.perf_counter()
-    predicciones = inferir(modelo, rutas, id_por_nombre, id_clase, imgsz, CONF, MAX_DET, DEVICE)
-    tiempo_s = time.perf_counter() - inicio
-    print(f"Inferencia terminada en {tiempo_s:.0f} s; {len(predicciones)} predicciones")
+    print(
+        f"Inferencia: {len(image_paths)} imágenes, imgsz={imgsz}, "
+        f"conf={CONFIDENCE_THRESHOLD}, device={DEVICE}"
+    )
+    start_time_s = time.perf_counter()
+    predictions = run_inference(
+        model,
+        image_paths,
+        image_id_by_file_name,
+        class_index,
+        imgsz,
+        CONFIDENCE_THRESHOLD,
+        MAX_DETECTIONS_PER_IMAGE,
+        DEVICE,
+    )
+    inference_time_s = time.perf_counter() - start_time_s
+    print(f"Inferencia terminada en {inference_time_s:.0f} s; {len(predictions)} predicciones")
 
-    metricas_coco = evaluar_coco(verdad, predicciones)
-    recall = recall_por_subcategoria(verdad, predicciones)
+    coco_metrics = evaluate_coco(ground_truth, predictions)
+    recall_by_subcategory = compute_recall_by_subcategory(ground_truth, predictions)
 
-    carpeta = CARPETA_SALIDA / f"imgsz{imgsz}"
-    carpeta.mkdir(parents=True, exist_ok=True)
-    (carpeta / "predicciones.json").write_text(json.dumps(predicciones), encoding="utf-8")
-    salida = {
+    run_dir = OUTPUT_DIR / f"imgsz{imgsz}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "predicciones.json").write_text(json.dumps(predictions), encoding="utf-8")
+    metrics_report = {
         "configuracion": {
             "modelo": str(MODEL_PATH),
             "clase_modelo": MODEL_CLASS_NAME,
-            "id_clase_modelo": id_clase,
+            "id_clase_modelo": class_index,
             "imgsz": imgsz,
-            "conf": CONF,
-            "max_det": MAX_DET,
+            "conf": CONFIDENCE_THRESHOLD,
+            "max_det": MAX_DETECTIONS_PER_IMAGE,
             "device": DEVICE,
-            "verdad": str(RUTA_VERDAD),
+            "verdad": str(GROUND_TRUTH_PATH),
             "categorias_verdad": "boat (2) + jetski (3) fusionadas en «embarcacion»",
-            "n_imagenes": len(rutas),
-            "n_embarcaciones_verdad": len(verdad["annotations"]),
-            "n_areas_calculadas": n_areas_calculadas,
+            "n_imagenes": len(image_paths),
+            "n_embarcaciones_verdad": len(ground_truth["annotations"]),
+            "n_areas_calculadas": n_computed_areas,
             "versiones": {
                 "ultralytics": version("ultralytics"),
                 "torch": version("torch"),
@@ -144,20 +185,21 @@ def main():
             },
             "fecha_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         },
-        "tiempo_inferencia_s": round(tiempo_s, 1),
-        "tiempo_por_imagen_s": round(tiempo_s / len(rutas), 3),
-        "n_predicciones": len(predicciones),
-        "metricas_coco": metricas_coco,
+        # Redondeos solo para que el fichero se lea.
+        "tiempo_inferencia_s": round(inference_time_s, 1),
+        "tiempo_por_imagen_s": round(inference_time_s / len(image_paths), 3),
+        "n_predicciones": len(predictions),
+        "metricas_coco": coco_metrics,
         "recall_por_subcategoria": {
-            "regla": REGLA_RECALL_SUBCATEGORIA,
-            "conf_minima": CONF,
-            "resultados": recall,
+            "regla": SUBCATEGORY_RECALL_RULE,
+            "conf_minima": CONFIDENCE_THRESHOLD,
+            "resultados": recall_by_subcategory,
         },
     }
-    (carpeta / "metricas.json").write_text(
-        json.dumps(salida, indent=2, ensure_ascii=False), encoding="utf-8"
+    (run_dir / "metricas.json").write_text(
+        json.dumps(metrics_report, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    print(f"Guardado en {carpeta}/")
+    print(f"Guardado en {run_dir}/")
 
 
 if __name__ == "__main__":

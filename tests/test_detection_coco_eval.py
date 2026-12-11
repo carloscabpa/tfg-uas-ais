@@ -8,19 +8,20 @@ import copy
 import pytest
 
 from tfg_uas_ais.detection.coco_eval import (
-    ID_EMBARCACION,
-    agrupar_por_imagen,
-    emparejar_uno_a_uno,
-    evaluar_coco,
-    fusionar_embarcaciones,
-    ids_por_nombre,
-    indice_de_clase,
-    predicciones_a_coco,
-    recall_por_subcategoria,
+    VESSEL_CATEGORY_ID,
+    VESSEL_CATEGORY_NAME,
+    build_image_id_by_file_name,
+    compute_recall_by_subcategory,
+    convert_predictions_to_coco,
+    evaluate_coco,
+    find_class_index,
+    group_by_image,
+    match_one_to_one,
+    merge_vessel_categories,
 )
 
 
-def verdad_mini():
+def make_small_ground_truth():
     """Dos imágenes al estilo de SeaDronesSee.
 
     - Imagen 10: un boat (40×40, medium), un jetski (20×10, small) y una boya.
@@ -47,123 +48,136 @@ def verdad_mini():
     }
 
 
-def prediccion(image_id, bbox, score):
+def make_prediction(image_id, bbox, score):
     """Una predicción en formato COCO (bbox = [x, y, ancho, alto])."""
-    return {"image_id": image_id, "category_id": ID_EMBARCACION, "bbox": bbox, "score": score}
+    return {"image_id": image_id, "category_id": VESSEL_CATEGORY_ID, "bbox": bbox, "score": score}
 
 
-def predicciones_perfectas():
+def make_perfect_predictions():
     """Una predicción idéntica a cada embarcación de la verdad."""
     return [
-        prediccion(10, [10, 10, 40, 40], 0.9),
-        prediccion(10, [100, 20, 20, 10], 0.8),
+        make_prediction(10, [10, 10, 40, 40], 0.9),
+        make_prediction(10, [100, 20, 20, 10], 0.8),
     ]
 
 
-# --- fusionar_embarcaciones ---
+# --- merge_vessel_categories ---
 
 
 def test_fusion_conserva_imagenes_y_solo_embarcaciones():
     """Quedan las dos imágenes; boat y jetski pasan a una sola categoría; la boya y el nadador se van."""
-    fusionada, n_areas = fusionar_embarcaciones(verdad_mini())
-    assert [imagen["id"] for imagen in fusionada["images"]] == [10, 20]
-    assert [a["id"] for a in fusionada["annotations"]] == [1, 2]
-    assert {a["category_id"] for a in fusionada["annotations"]} == {ID_EMBARCACION}
-    assert [a["categoria_original"] for a in fusionada["annotations"]] == [2, 3]
-    assert all(a["iscrowd"] == 0 for a in fusionada["annotations"])
-    assert fusionada["categories"] == [{"id": ID_EMBARCACION, "name": "embarcacion"}]
-    assert n_areas == 0
+    merged_ground_truth, n_computed_areas = merge_vessel_categories(make_small_ground_truth())
+    merged_annotations = merged_ground_truth["annotations"]
+    assert [image["id"] for image in merged_ground_truth["images"]] == [10, 20]
+    assert [annotation["id"] for annotation in merged_annotations] == [1, 2]
+    assert {annotation["category_id"] for annotation in merged_annotations} == {VESSEL_CATEGORY_ID}
+    assert [annotation["original_category_id"] for annotation in merged_annotations] == [2, 3]
+    assert all(annotation["iscrowd"] == 0 for annotation in merged_annotations)
+    assert merged_ground_truth["categories"] == [
+        {"id": VESSEL_CATEGORY_ID, "name": VESSEL_CATEGORY_NAME}
+    ]
+    assert n_computed_areas == 0
 
 
 def test_fusion_no_modifica_la_verdad_original():
-    verdad = verdad_mini()
-    original = copy.deepcopy(verdad)
-    fusionar_embarcaciones(verdad)
-    assert verdad == original
+    ground_truth = make_small_ground_truth()
+    original_ground_truth = copy.deepcopy(ground_truth)
+    merge_vessel_categories(ground_truth)
+    assert ground_truth == original_ground_truth
 
 
 def test_fusion_respeta_el_area_existente():
     """Si el campo area existe, se usa tal cual (es el que usa COCOeval), aunque no sea ancho × alto."""
-    verdad = verdad_mini()
-    verdad["annotations"][0]["area"] = 1500
-    fusionada, n_areas = fusionar_embarcaciones(verdad)
-    assert fusionada["annotations"][0]["area"] == 1500
-    assert n_areas == 0
+    ground_truth = make_small_ground_truth()
+    ground_truth["annotations"][0]["area"] = 1500
+    merged_ground_truth, n_computed_areas = merge_vessel_categories(ground_truth)
+    assert merged_ground_truth["annotations"][0]["area"] == 1500
+    assert n_computed_areas == 0
 
 
 def test_fusion_calcula_el_area_que_falta_y_avisa():
-    verdad = verdad_mini()
-    del verdad["annotations"][1]["area"]  # jetski de 20 × 10
+    ground_truth = make_small_ground_truth()
+    del ground_truth["annotations"][1]["area"]  # jetski de 20 × 10
     with pytest.warns(UserWarning, match="sin 'area'"):
-        fusionada, n_areas = fusionar_embarcaciones(verdad)
-    assert fusionada["annotations"][1]["area"] == 200
-    assert n_areas == 1
+        merged_ground_truth, n_computed_areas = merge_vessel_categories(ground_truth)
+    assert merged_ground_truth["annotations"][1]["area"] == 200
+    assert n_computed_areas == 1
 
 
-# --- ids_por_nombre e indice_de_clase ---
+# --- build_image_id_by_file_name y find_class_index ---
 
 
-def test_ids_por_nombre_usa_el_id_del_json_y_no_la_posicion():
-    assert ids_por_nombre(verdad_mini()) == {"a.jpg": 10, "b.jpg": 20}
+def test_build_image_id_by_file_name_usa_el_id_del_json_y_no_la_posicion():
+    assert build_image_id_by_file_name(make_small_ground_truth()) == {"a.jpg": 10, "b.jpg": 20}
 
 
-def test_ids_por_nombre_rechaza_nombres_repetidos():
-    verdad = verdad_mini()
-    verdad["images"][1]["file_name"] = "a.jpg"
+def test_build_image_id_by_file_name_rechaza_nombres_repetidos():
+    ground_truth = make_small_ground_truth()
+    ground_truth["images"][1]["file_name"] = "a.jpg"
     with pytest.raises(ValueError, match="repetido"):
-        ids_por_nombre(verdad)
+        build_image_id_by_file_name(ground_truth)
 
 
-def test_indice_de_clase():
-    nombres = {0: "person", 8: "boat", 9: "traffic light"}
-    assert indice_de_clase(nombres, "boat") == 8
+def test_find_class_index_encuentra_la_clase():
+    class_names = {0: "person", 8: "boat", 9: "traffic light"}
+    assert find_class_index(class_names, "boat") == 8
 
 
-@pytest.mark.parametrize("nombres", [{0: "person"}, {3: "boat", 8: "boat"}])
-def test_indice_de_clase_falla_si_no_aparece_exactamente_una_vez(nombres):
+@pytest.mark.parametrize("class_names", [{0: "person"}, {3: "boat", 8: "boat"}])
+def test_find_class_index_falla_si_no_aparece_exactamente_una_vez(class_names):
     with pytest.raises(ValueError, match="aparece"):
-        indice_de_clase(nombres, "boat")
+        find_class_index(class_names, "boat")
 
 
-# --- predicciones_a_coco ---
+# --- convert_predictions_to_coco ---
 
 
 def test_conversion_xyxy_a_xywh():
     """[x1, y1, x2, y2] = [10, 20, 50, 80] → [x, y, ancho, alto] = [10, 20, 40, 60]."""
-    resultado = predicciones_a_coco(7, [[10, 20, 50, 80], [0, 0, 1.5, 2.5]], [0.9, 0.1])
-    assert resultado == [
-        {"image_id": 7, "category_id": ID_EMBARCACION, "bbox": [10.0, 20.0, 40.0, 60.0], "score": 0.9},
-        {"image_id": 7, "category_id": ID_EMBARCACION, "bbox": [0.0, 0.0, 1.5, 2.5], "score": 0.1},
+    predictions = convert_predictions_to_coco(7, [[10, 20, 50, 80], [0, 0, 1.5, 2.5]], [0.9, 0.1])
+    assert predictions == [
+        {
+            "image_id": 7,
+            "category_id": VESSEL_CATEGORY_ID,
+            "bbox": [10.0, 20.0, 40.0, 60.0],
+            "score": 0.9,
+        },
+        {
+            "image_id": 7,
+            "category_id": VESSEL_CATEGORY_ID,
+            "bbox": [0.0, 0.0, 1.5, 2.5],
+            "score": 0.1,
+        },
     ]
 
 
 def test_conversion_sin_cajas_devuelve_lista_vacia():
-    assert predicciones_a_coco(7, [], []) == []
+    assert convert_predictions_to_coco(7, [], []) == []
 
 
 def test_conversion_rechaza_longitudes_distintas():
     with pytest.raises(ValueError, match="deben coincidir"):
-        predicciones_a_coco(7, [[0, 0, 1, 1]], [0.5, 0.4])
+        convert_predictions_to_coco(7, [[0, 0, 1, 1]], [0.5, 0.4])
 
 
 def test_conversion_rechaza_caja_invertida():
     with pytest.raises(ValueError, match="esquina final"):
-        predicciones_a_coco(7, [[50, 0, 10, 10]], [0.5])
+        convert_predictions_to_coco(7, [[50, 0, 10, 10]], [0.5])
 
 
-# --- evaluar_coco (resultados conocidos) ---
+# --- evaluate_coco (resultados conocidos) ---
 
 
 def test_predicciones_identicas_a_la_verdad_dan_ap_1():
     """Sin errores, AP = 1. No hay embarcaciones large: AP_large = −1 (no definido)."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    metricas = evaluar_coco(verdad, predicciones_perfectas())
-    assert metricas["AP"] == pytest.approx(1.0)
-    assert metricas["AP50"] == pytest.approx(1.0)
-    assert metricas["AR100"] == pytest.approx(1.0)
-    assert metricas["AP_small"] == pytest.approx(1.0)  # el jetski (área 200 < 32²)
-    assert metricas["AP_medium"] == pytest.approx(1.0)  # el boat (32² ≤ 1600 < 96²)
-    assert metricas["AP_large"] == -1.0
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    coco_metrics = evaluate_coco(merged_ground_truth, make_perfect_predictions())
+    assert coco_metrics["AP"] == pytest.approx(1.0)
+    assert coco_metrics["AP50"] == pytest.approx(1.0)
+    assert coco_metrics["AR100"] == pytest.approx(1.0)
+    assert coco_metrics["AP_small"] == pytest.approx(1.0)  # el jetski (área 200 < 32²)
+    assert coco_metrics["AP_medium"] == pytest.approx(1.0)  # el boat (32² ≤ 1600 < 96²)
+    assert coco_metrics["AP_large"] == -1.0
 
 
 def test_una_de_dos_embarcaciones_da_ap_51_de_101():
@@ -172,74 +186,84 @@ def test_una_de_dos_embarcaciones_da_ap_51_de_101():
     COCO interpola en 101 puntos de recall (0, 0,01, …, 1): 51 puntos con
     precisión 1 → AP50 = 51/101 ≈ 0,505. AR100 = 1/2.
     """
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    metricas = evaluar_coco(verdad, [prediccion(10, [10, 10, 40, 40], 0.9)])
-    assert metricas["AP50"] == pytest.approx(51 / 101)
-    assert metricas["AR100"] == pytest.approx(0.5)
-    assert metricas["AP_small"] == pytest.approx(0.0)  # el jetski no se detecta
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    coco_metrics = evaluate_coco(merged_ground_truth, [make_prediction(10, [10, 10, 40, 40], 0.9)])
+    assert coco_metrics["AP50"] == pytest.approx(51 / 101)
+    assert coco_metrics["AR100"] == pytest.approx(0.5)
+    assert coco_metrics["AP_small"] == pytest.approx(0.0)  # el jetski no se detecta
 
 
 def test_boya_marcada_como_barco_cuenta_como_falso_positivo():
     """Un FP con la confianza más alta: precisión 1/2 y 2/3 en los dos aciertos → AP50 = 2/3."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    boya = prediccion(10, [150, 50, 10, 10], 0.95)
-    metricas = evaluar_coco(verdad, predicciones_perfectas() + [boya])
-    assert metricas["AP50"] == pytest.approx(2 / 3)
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    buoy_prediction = make_prediction(10, [150, 50, 10, 10], 0.95)
+    coco_metrics = evaluate_coco(
+        merged_ground_truth, make_perfect_predictions() + [buoy_prediction]
+    )
+    assert coco_metrics["AP50"] == pytest.approx(2 / 3)
 
 
 def test_falso_positivo_en_imagen_sin_embarcaciones_tambien_cuenta():
     """La imagen 20 no tiene barcos, pero se evalúa: su FP baja la AP igual que el de la boya."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    falso = prediccion(20, [30, 30, 10, 10], 0.95)
-    metricas = evaluar_coco(verdad, predicciones_perfectas() + [falso])
-    assert metricas["AP50"] == pytest.approx(2 / 3)
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    false_positive = make_prediction(20, [30, 30, 10, 10], 0.95)
+    coco_metrics = evaluate_coco(
+        merged_ground_truth, make_perfect_predictions() + [false_positive]
+    )
+    assert coco_metrics["AP50"] == pytest.approx(2 / 3)
 
 
 def test_falso_positivo_con_la_confianza_mas_baja_no_baja_la_ap():
     """La AP depende del orden por confianza: un FP detrás de todos los aciertos no la cambia."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    falso = prediccion(20, [30, 30, 10, 10], 0.01)
-    metricas = evaluar_coco(verdad, predicciones_perfectas() + [falso])
-    assert metricas["AP50"] == pytest.approx(1.0)
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    false_positive = make_prediction(20, [30, 30, 10, 10], 0.01)
+    coco_metrics = evaluate_coco(
+        merged_ground_truth, make_perfect_predictions() + [false_positive]
+    )
+    assert coco_metrics["AP50"] == pytest.approx(1.0)
 
 
-def test_evaluar_sin_predicciones_da_error_claro():
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
+def test_evaluate_coco_sin_predicciones_da_error_claro():
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
     with pytest.raises(ValueError, match="No hay predicciones"):
-        evaluar_coco(verdad, [])
+        evaluate_coco(merged_ground_truth, [])
 
 
-# --- agrupar_por_imagen y emparejar_uno_a_uno ---
+# --- group_by_image y match_one_to_one ---
 
 
-def test_agrupar_por_imagen_conserva_el_orden():
-    elementos = [{"image_id": 2, "n": "a"}, {"image_id": 1, "n": "b"}, {"image_id": 2, "n": "c"}]
-    grupos = agrupar_por_imagen(elementos)
-    assert [e["n"] for e in grupos[2]] == ["a", "c"]
-    assert [e["n"] for e in grupos[1]] == ["b"]
+def test_group_by_image_conserva_el_orden():
+    items = [{"image_id": 2, "n": "a"}, {"image_id": 1, "n": "b"}, {"image_id": 2, "n": "c"}]
+    items_by_image = group_by_image(items)
+    assert [item["n"] for item in items_by_image[2]] == ["a", "c"]
+    assert [item["n"] for item in items_by_image[1]] == ["b"]
 
 
-def test_emparejar_devuelve_un_booleano_por_caja_verdadera():
+def test_match_one_to_one_devuelve_un_booleano_por_caja_verdadera():
     """Verdad: boat y jetski de la imagen 10. Solo se predice el jetski."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    cajas = agrupar_por_imagen(verdad["annotations"])[10]
-    assert emparejar_uno_a_uno([prediccion(10, [100, 20, 20, 10], 0.9)], cajas) == [False, True]
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    true_boxes = group_by_image(merged_ground_truth["annotations"])[10]
+    assert match_one_to_one(
+        [make_prediction(10, [100, 20, 20, 10], 0.9)], true_boxes
+    ) == [False, True]
 
 
-def test_emparejar_sin_predicciones_o_sin_verdad():
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    cajas = agrupar_por_imagen(verdad["annotations"])[10]
-    assert emparejar_uno_a_uno([], cajas) == [False, False]
-    assert emparejar_uno_a_uno([prediccion(20, [0, 0, 5, 5], 0.9)], []) == []
+def test_match_one_to_one_sin_predicciones_o_sin_verdad():
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    true_boxes = group_by_image(merged_ground_truth["annotations"])[10]
+    assert match_one_to_one([], true_boxes) == [False, False]
+    assert match_one_to_one([make_prediction(20, [0, 0, 5, 5], 0.9)], []) == []
 
 
-# --- recall_por_subcategoria ---
+# --- compute_recall_by_subcategory ---
 
 
 def test_recall_perfecto_por_subcategoria():
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    recall = recall_por_subcategoria(verdad, predicciones_perfectas())
-    assert recall == {
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    recall_by_subcategory = compute_recall_by_subcategory(
+        merged_ground_truth, make_perfect_predictions()
+    )
+    assert recall_by_subcategory == {
         "boat": {"n_verdad": 1, "n_detectadas": 1, "recall": 1.0},
         "jetski": {"n_verdad": 1, "n_detectadas": 1, "recall": 1.0},
     }
@@ -247,31 +271,42 @@ def test_recall_perfecto_por_subcategoria():
 
 def test_recall_iou_justo_en_el_limite_cuenta():
     """Caja verdadera 40×40; predicción 40×20 dentro de ella: IoU = 800 / 1600 = 0,5 → cuenta."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    recall = recall_por_subcategoria(verdad, [prediccion(10, [10, 10, 40, 20], 0.9)])
-    assert recall["boat"]["n_detectadas"] == 1
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    recall_by_subcategory = compute_recall_by_subcategory(
+        merged_ground_truth, [make_prediction(10, [10, 10, 40, 20], 0.9)]
+    )
+    assert recall_by_subcategory["boat"]["n_detectadas"] == 1
 
 
 def test_recall_iou_justo_por_debajo_del_limite_no_cuenta():
     """Predicción 40×19,6: IoU = 784 / 1600 = 0,49 → no cuenta."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    recall = recall_por_subcategoria(verdad, [prediccion(10, [10, 10, 40, 19.6], 0.9)])
-    assert recall["boat"]["n_detectadas"] == 0
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    recall_by_subcategory = compute_recall_by_subcategory(
+        merged_ground_truth, [make_prediction(10, [10, 10, 40, 19.6], 0.9)]
+    )
+    assert recall_by_subcategory["boat"]["n_detectadas"] == 0
 
 
 def test_recall_uno_a_uno_dos_predicciones_sobre_el_mismo_barco_cuentan_una_vez():
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    repetidas = [prediccion(10, [10, 10, 40, 40], 0.9), prediccion(10, [11, 10, 40, 40], 0.8)]
-    recall = recall_por_subcategoria(verdad, repetidas)
-    assert recall["boat"] == {"n_verdad": 1, "n_detectadas": 1, "recall": 1.0}
-    assert recall["jetski"]["n_detectadas"] == 0
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    duplicate_predictions = [
+        make_prediction(10, [10, 10, 40, 40], 0.9),
+        make_prediction(10, [11, 10, 40, 40], 0.8),
+    ]
+    recall_by_subcategory = compute_recall_by_subcategory(
+        merged_ground_truth, duplicate_predictions
+    )
+    assert recall_by_subcategory["boat"] == {"n_verdad": 1, "n_detectadas": 1, "recall": 1.0}
+    assert recall_by_subcategory["jetski"]["n_detectadas"] == 0
 
 
 def test_recall_no_empareja_entre_imagenes_distintas():
     """Una caja en la imagen 20 con las coordenadas del boat de la imagen 10 no lo detecta."""
-    verdad, _ = fusionar_embarcaciones(verdad_mini())
-    recall = recall_por_subcategoria(verdad, [prediccion(20, [10, 10, 40, 40], 0.9)])
-    assert recall["boat"]["n_detectadas"] == 0
+    merged_ground_truth, _ = merge_vessel_categories(make_small_ground_truth())
+    recall_by_subcategory = compute_recall_by_subcategory(
+        merged_ground_truth, [make_prediction(20, [10, 10, 40, 40], 0.9)]
+    )
+    assert recall_by_subcategory["boat"]["n_detectadas"] == 0
 
 
 def test_recall_orden_por_confianza_y_mayor_iou():
@@ -286,7 +321,7 @@ def test_recall_orden_por_confianza_y_mayor_iou():
     tomara la primera caja válida (B) en vez de la de mayor IoU, saldría
     boat 1, jetski 1.
     """
-    verdad = {
+    ground_truth = {
         "images": [{"id": 1, "file_name": "c.jpg", "width": 20, "height": 20}],
         "annotations": [
             {"id": 1, "image_id": 1, "bbox": [0, 0, 10, 10], "area": 100, "category_id": 2},
@@ -294,17 +329,23 @@ def test_recall_orden_por_confianza_y_mayor_iou():
         ],
         "categories": [{"id": 2, "name": "boat"}, {"id": 3, "name": "jetski"}],
     }
-    fusionada, _ = fusionar_embarcaciones(verdad)
-    floja = prediccion(1, [4, 0, 10, 10], 0.3)
-    fuerte = prediccion(1, [3, 0, 10, 10], 0.9)
-    recall = recall_por_subcategoria(fusionada, [floja, fuerte])  # la floja llega antes
-    assert recall["boat"]["n_detectadas"] == 0
-    assert recall["jetski"]["n_detectadas"] == 1
+    merged_ground_truth, _ = merge_vessel_categories(ground_truth)
+    weak_prediction = make_prediction(1, [4, 0, 10, 10], 0.3)
+    strong_prediction = make_prediction(1, [3, 0, 10, 10], 0.9)
+    recall_by_subcategory = compute_recall_by_subcategory(
+        merged_ground_truth, [weak_prediction, strong_prediction]
+    )  # la floja llega antes
+    assert recall_by_subcategory["boat"]["n_detectadas"] == 0
+    assert recall_by_subcategory["jetski"]["n_detectadas"] == 1
 
 
 def test_recall_none_si_no_hay_verdad_de_esa_subcategoria():
-    verdad = verdad_mini()
-    verdad["annotations"] = [a for a in verdad["annotations"] if a["category_id"] != 3]
-    fusionada, _ = fusionar_embarcaciones(verdad)
-    recall = recall_por_subcategoria(fusionada, predicciones_perfectas())
-    assert recall["jetski"] == {"n_verdad": 0, "n_detectadas": 0, "recall": None}
+    ground_truth = make_small_ground_truth()
+    ground_truth["annotations"] = [
+        annotation for annotation in ground_truth["annotations"] if annotation["category_id"] != 3
+    ]
+    merged_ground_truth, _ = merge_vessel_categories(ground_truth)
+    recall_by_subcategory = compute_recall_by_subcategory(
+        merged_ground_truth, make_perfect_predictions()
+    )
+    assert recall_by_subcategory["jetski"] == {"n_verdad": 0, "n_detectadas": 0, "recall": None}

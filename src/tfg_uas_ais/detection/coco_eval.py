@@ -5,45 +5,53 @@
 
 Se usa para la línea base del detector sobre la validación de SeaDronesSee:
 
-1. ``fusionar_embarcaciones``: la verdad de SeaDronesSee tiene ``boat`` y
+1. ``merge_vessel_categories``: la verdad de SeaDronesSee tiene ``boat`` y
    ``jetski`` por separado; se fusionan en una sola categoría «embarcación».
    El resto de categorías (nadadores, boyas, salvavidas) se descarta: si el
    detector marca una boya como barco, esa predicción no coincide con ninguna
    embarcación y cuenta como falso positivo.
-2. ``ids_por_nombre`` y ``predicciones_a_coco``: pasan las cajas de
-   Ultralytics al formato de resultados de COCO. El ``image_id`` se obtiene
-   siempre buscando el nombre del fichero en el JSON de la verdad, nunca por
-   el orden de lectura de las imágenes.
-3. ``evaluar_coco``: ejecuta ``COCOeval`` (la implementación de referencia de
+2. ``build_image_id_by_file_name`` y ``convert_predictions_to_coco``: pasan las
+   cajas de Ultralytics al formato de resultados de COCO. El ``image_id`` se
+   obtiene siempre buscando el nombre del fichero en el JSON de la verdad,
+   nunca por el orden de lectura de las imágenes.
+3. ``evaluate_coco``: ejecuta ``COCOeval`` (la implementación de referencia de
    la mAP de COCO) y devuelve sus 12 métricas en un diccionario.
-4. ``recall_por_subcategoria``: qué fracción de los ``boat`` y de los
-   ``jetski`` se detecta, con la regla de ``REGLA_RECALL_SUBCATEGORIA``.
+4. ``compute_recall_by_subcategory``: qué fracción de los ``boat`` y de los
+   ``jetski`` se detecta, con la regla de ``SUBCATEGORY_RECALL_RULE``.
    Una AP solo de ``jetski`` no tendría sentido (cada barco bien detectado
    contaría como falso positivo), por eso por subcategoría se da solo recall.
 
 Formato de COCO: las cajas son ``[x, y, ancho, alto]`` en píxeles de la
 imagen original, con ``(x, y)`` la esquina superior izquierda.
+
+Dos términos:
+
+- IoU: cuánto se solapan dos cajas, de 0 (nada) a 1 (iguales).
+- recall: de los barcos reales, qué fracción encuentra el detector; AP resume
+  a la vez cuántos encuentra y cuántas falsas alarmas da.
 """
 
 import copy
 import warnings
 
 import numpy as np
-from pycocotools import mask as mascaras_coco
+from pycocotools import mask as coco_mask
 from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
 
-# Ids de las categorías de SeaDronesSee que forman la clase «embarcación».
-IDS_EMBARCACION_SEADRONESSEE = {2: "boat", 3: "jetski"}
-# Categoría única de la verdad fusionada.
-ID_EMBARCACION = 1
-NOMBRE_EMBARCACION = "embarcacion"
+# Ids de las categorías de SeaDronesSee que forman la clase «embarcación»; los
+# asigna el fichero de anotaciones de SeaDronesSee (instances_val.json).
+SEADRONESSEE_VESSEL_CATEGORY_IDS = {2: "boat", 3: "jetski"}
+# Categoría única de la verdad fusionada: cualquier número valdría; se usa 1
+# porque es la única categoría.
+VESSEL_CATEGORY_ID = 1
+VESSEL_CATEGORY_NAME = "embarcacion"
 
 # Nombres de las 12 métricas de COCOeval.stats, en su orden (ver
 # COCOeval.summarize). AP = precisión media; AR = recall medio. Sin umbral,
 # se promedia en IoU 0,50:0,05:0,95. small/medium/large: área de la caja
 # verdadera < 32², entre 32² y 96², > 96² píxeles de la imagen original.
-NOMBRES_METRICAS_COCO = (
+COCO_METRIC_NAMES = (
     "AP",
     "AP50",
     "AP75",
@@ -58,222 +66,248 @@ NOMBRES_METRICAS_COCO = (
     "AR_large",
 )
 
-UMBRAL_IOU_RECALL = 0.5
+# Una detección cuenta como acierto si la parte común de su caja y la del barco
+# real es al menos la mitad de lo que ocupan las dos juntas (IoU ≥ 0,5). Es el
+# umbral clásico de PASCAL VOC y el de la métrica AP50 de COCO (norma de facto
+# en detección).
+RECALL_IOU_THRESHOLD = 0.5
 
 # Texto que se copia en metricas.json para saber exactamente qué cifra se cita.
-REGLA_RECALL_SUBCATEGORIA = (
+SUBCATEGORY_RECALL_RULE = (
     "Por imagen, emparejamiento uno a uno: las predicciones se recorren por "
     "confianza descendente (con empate, en el orden en que llegan) y cada una "
     "se empareja con la caja verdadera aún libre de mayor IoU, si ese IoU es "
-    f">= {UMBRAL_IOU_RECALL}. Se usan todas las predicciones guardadas (sin "
+    f">= {RECALL_IOU_THRESHOLD}. Se usan todas las predicciones guardadas (sin "
     "el límite de 100 por imagen de COCOeval), es decir, el recall máximo con "
     "el umbral de confianza de la inferencia. Recall de una subcategoría = "
     "cajas verdaderas emparejadas / cajas verdaderas de esa subcategoría."
 )
 
 
-def fusionar_embarcaciones(verdad, ids_origen=IDS_EMBARCACION_SEADRONESSEE):
+def merge_vessel_categories(ground_truth, source_category_ids=SEADRONESSEE_VESSEL_CATEGORY_IDS):
     """Devuelve una copia de la verdad con ``boat`` y ``jetski`` fusionadas.
 
     - Se conservan **todas** las imágenes (también las que no tienen barcos:
       sus predicciones son falsos positivos).
-    - Solo se conservan las anotaciones de ``ids_origen``; pasan a la
-      categoría ``ID_EMBARCACION``. La categoría original se guarda en
-      ``categoria_original`` para el recall por subcategoría.
+    - Solo se conservan las anotaciones de ``source_category_ids``; pasan a la
+      categoría ``VESSEL_CATEGORY_ID``. La categoría original se guarda en
+      ``original_category_id`` para el recall por subcategoría.
     - Se añade ``iscrowd = 0``: COCOeval lo lee al calcular el IoU y
       SeaDronesSee no lo trae.
     - Si falta ``area``, se calcula como ancho × alto. COCOeval usa este
       campo (no la caja) para clasificar en small/medium/large.
 
-    Devuelve ``(verdad_fusionada, n_areas_calculadas)``.
+    Devuelve ``(merged_ground_truth, n_computed_areas)``.
     """
-    anotaciones = []
-    n_areas_calculadas = 0
-    for anotacion in verdad["annotations"]:
-        if anotacion["category_id"] not in ids_origen:
+    merged_annotations = []
+    n_computed_areas = 0
+    for annotation in ground_truth["annotations"]:
+        if annotation["category_id"] not in source_category_ids:
             continue
-        nueva = copy.deepcopy(anotacion)
-        nueva["categoria_original"] = anotacion["category_id"]
-        nueva["category_id"] = ID_EMBARCACION
-        nueva["iscrowd"] = 0
-        if "area" not in nueva:
-            _, _, ancho, alto = nueva["bbox"]
-            nueva["area"] = ancho * alto
-            n_areas_calculadas += 1
-        anotaciones.append(nueva)
+        new_annotation = copy.deepcopy(annotation)
+        new_annotation["original_category_id"] = annotation["category_id"]
+        new_annotation["category_id"] = VESSEL_CATEGORY_ID
+        new_annotation["iscrowd"] = 0
+        if "area" not in new_annotation:
+            _, _, width_px, height_px = new_annotation["bbox"]
+            new_annotation["area"] = width_px * height_px
+            n_computed_areas += 1
+        merged_annotations.append(new_annotation)
 
-    if n_areas_calculadas > 0:
+    if n_computed_areas > 0:
         warnings.warn(
-            f"{n_areas_calculadas} anotaciones sin 'area': se ha calculado como ancho × alto."
+            f"{n_computed_areas} anotaciones sin 'area': se ha calculado como ancho × alto."
         )
 
-    fusionada = {
-        "images": copy.deepcopy(verdad["images"]),
-        "annotations": anotaciones,
-        "categories": [{"id": ID_EMBARCACION, "name": NOMBRE_EMBARCACION}],
+    merged_ground_truth = {
+        "images": copy.deepcopy(ground_truth["images"]),
+        "annotations": merged_annotations,
+        "categories": [{"id": VESSEL_CATEGORY_ID, "name": VESSEL_CATEGORY_NAME}],
     }
-    return fusionada, n_areas_calculadas
+    return merged_ground_truth, n_computed_areas
 
 
-def ids_por_nombre(verdad):
+def build_image_id_by_file_name(ground_truth):
     """Diccionario ``file_name → image_id`` de la verdad.
 
     Lanza ``ValueError`` si dos imágenes tienen el mismo nombre: entonces el
     nombre no identificaría la imagen.
     """
-    ids = {}
-    for imagen in verdad["images"]:
-        nombre = imagen["file_name"]
-        if nombre in ids:
-            raise ValueError(f"Nombre de imagen repetido en la verdad: {nombre}")
-        ids[nombre] = imagen["id"]
-    return ids
+    image_id_by_file_name = {}
+    for image in ground_truth["images"]:
+        file_name = image["file_name"]
+        if file_name in image_id_by_file_name:
+            raise ValueError(f"Nombre de imagen repetido en la verdad: {file_name}")
+        image_id_by_file_name[file_name] = image["id"]
+    return image_id_by_file_name
 
 
-def indice_de_clase(nombres, nombre_buscado):
-    """Índice de la clase ``nombre_buscado`` en ``model.names`` de Ultralytics.
+def find_class_index(class_names, wanted_name):
+    """Índice de la clase ``wanted_name`` en ``model.names`` de Ultralytics.
 
-    ``nombres`` es un diccionario ``índice → nombre``. Lanza ``ValueError`` si
-    el nombre no aparece exactamente una vez (así no se usa un índice escrito
+    ``class_names`` es un diccionario ``índice → nombre``. Lanza ``ValueError``
+    si el nombre no aparece exactamente una vez (así no se usa un índice escrito
     a mano que podría no corresponder al modelo cargado).
     """
-    indices = [indice for indice, nombre in nombres.items() if nombre == nombre_buscado]
-    if len(indices) != 1:
+    matching_indices = [
+        class_index for class_index, class_name in class_names.items() if class_name == wanted_name
+    ]
+    if len(matching_indices) != 1:
         raise ValueError(
-            f"La clase {nombre_buscado!r} aparece {len(indices)} veces en los nombres del modelo"
+            f"La clase {wanted_name!r} aparece {len(matching_indices)} veces "
+            "en los nombres del modelo"
         )
-    return indices[0]
+    return matching_indices[0]
 
 
-def predicciones_a_coco(image_id, cajas_xyxy, confianzas, category_id=ID_EMBARCACION):
+def convert_predictions_to_coco(image_id, boxes_xyxy, confidences, category_id=VESSEL_CATEGORY_ID):
     """Convierte las cajas de una imagen al formato de resultados de COCO.
 
-    ``cajas_xyxy``: una fila ``[x1, y1, x2, y2]`` por caja (esquinas superior
+    ``boxes_xyxy``: una fila ``[x1, y1, x2, y2]`` por caja (esquinas superior
     izquierda e inferior derecha, como ``boxes.xyxy`` de Ultralytics).
     COCO quiere ``[x, y, ancho, alto]``: ``ancho = x2 − x1``, ``alto = y2 − y1``.
 
     Devuelve una lista de diccionarios ``{image_id, category_id, bbox, score}``.
     """
-    cajas = np.asarray(cajas_xyxy, dtype=float).reshape(-1, 4)
-    confianzas = np.asarray(confianzas, dtype=float).reshape(-1)
-    if len(cajas) != len(confianzas):
-        raise ValueError(f"{len(cajas)} cajas y {len(confianzas)} confianzas: deben coincidir")
+    boxes = np.asarray(boxes_xyxy, dtype=float).reshape(-1, 4)
+    confidences = np.asarray(confidences, dtype=float).reshape(-1)
+    if len(boxes) != len(confidences):
+        raise ValueError(f"{len(boxes)} cajas y {len(confidences)} confianzas: deben coincidir")
 
-    resultados = []
-    for (x1, y1, x2, y2), confianza in zip(cajas, confianzas):
-        if x2 < x1 or y2 < y1:
-            raise ValueError(f"Caja con la esquina final antes que la inicial: {[x1, y1, x2, y2]}")
-        resultados.append(
+    predictions = []
+    for (left_px, top_px, right_px, bottom_px), confidence in zip(boxes, confidences):
+        if right_px < left_px or bottom_px < top_px:
+            raise ValueError(
+                "Caja con la esquina final antes que la inicial: "
+                f"{[left_px, top_px, right_px, bottom_px]}"
+            )
+        predictions.append(
             {
                 "image_id": int(image_id),
                 "category_id": int(category_id),
-                "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
-                "score": float(confianza),
+                "bbox": [
+                    float(left_px),
+                    float(top_px),
+                    float(right_px - left_px),
+                    float(bottom_px - top_px),
+                ],
+                "score": float(confidence),
             }
         )
-    return resultados
+    return predictions
 
 
-def evaluar_coco(verdad, resultados):
+def evaluate_coco(ground_truth, predictions):
     """Ejecuta COCOeval (cajas) y devuelve sus 12 métricas en un diccionario.
 
-    ``verdad``: diccionario de COCO (p. ej., el de ``fusionar_embarcaciones``).
-    ``resultados``: lista de predicciones (p. ej., de ``predicciones_a_coco``).
+    ``ground_truth``: diccionario de COCO (p. ej., el de ``merge_vessel_categories``).
+    ``predictions``: lista de predicciones (p. ej., de ``convert_predictions_to_coco``).
     Se evalúan todas las imágenes de la verdad con los parámetros por defecto
     de COCO. Una métrica vale −1 si no hay cajas verdaderas de ese tamaño.
     COCOeval imprime su resumen por pantalla.
     """
-    if len(resultados) == 0:
+    if len(predictions) == 0:
         # loadRes de pycocotools falla con un IndexError poco claro.
         raise ValueError("No hay predicciones: COCOeval no puede evaluar una lista vacía")
 
-    coco_verdad = COCO()
-    coco_verdad.dataset = copy.deepcopy(verdad)
-    coco_verdad.createIndex()
+    coco_ground_truth = COCO()
+    coco_ground_truth.dataset = copy.deepcopy(ground_truth)
+    coco_ground_truth.createIndex()
     # loadRes modifica las predicciones (añade id, area…): se le pasa una copia.
-    coco_predicciones = coco_verdad.loadRes(copy.deepcopy(resultados))
+    coco_predictions = coco_ground_truth.loadRes(copy.deepcopy(predictions))
 
-    evaluacion = COCOeval(coco_verdad, coco_predicciones, iouType="bbox")
-    evaluacion.evaluate()
-    evaluacion.accumulate()
-    evaluacion.summarize()
-    return {nombre: float(valor) for nombre, valor in zip(NOMBRES_METRICAS_COCO, evaluacion.stats)}
+    coco_evaluation = COCOeval(coco_ground_truth, coco_predictions, iouType="bbox")
+    coco_evaluation.evaluate()
+    coco_evaluation.accumulate()
+    coco_evaluation.summarize()
+    return {
+        metric_name: float(value)
+        for metric_name, value in zip(COCO_METRIC_NAMES, coco_evaluation.stats)
+    }
 
 
-def agrupar_por_imagen(elementos):
+def group_by_image(items):
     """Agrupa anotaciones o predicciones por ``image_id``: ``{image_id: [elementos]}``.
 
     Dentro de cada imagen se conserva el orden de llegada.
     """
-    grupos = {}
-    for elemento in elementos:
-        grupos.setdefault(elemento["image_id"], []).append(elemento)
-    return grupos
+    items_by_image = {}
+    for item in items:
+        items_by_image.setdefault(item["image_id"], []).append(item)
+    return items_by_image
 
 
-def emparejar_uno_a_uno(predicciones, cajas_verdad):
+def match_one_to_one(predictions, true_boxes):
     """Empareja las predicciones y las cajas verdaderas de **una** imagen.
 
-    Regla de ``REGLA_RECALL_SUBCATEGORIA``: predicciones por confianza
+    Regla de ``SUBCATEGORY_RECALL_RULE``: predicciones por confianza
     descendente; cada una toma la caja verdadera aún libre de mayor IoU, si
-    ese IoU es ≥ ``UMBRAL_IOU_RECALL``. El IoU se calcula con la misma función
+    ese IoU es ≥ ``RECALL_IOU_THRESHOLD``. El IoU se calcula con la misma función
     que usa COCOeval (``pycocotools.mask.iou``), con ``iscrowd = 0``.
 
     Devuelve una lista de booleanos, uno por caja verdadera y en su orden:
     ``True`` si se ha emparejado con alguna predicción. Como el emparejamiento
     es uno a uno, las predicciones emparejadas son tantas como los ``True``.
     """
-    if len(predicciones) == 0 or len(cajas_verdad) == 0:
-        return [False] * len(cajas_verdad)
+    if len(predictions) == 0 or len(true_boxes) == 0:
+        return [False] * len(true_boxes)
     # sorted es estable: con la misma confianza se mantiene el orden de llegada.
-    predicciones = sorted(predicciones, key=lambda p: p["score"], reverse=True)
-    iou = mascaras_coco.iou(
-        [p["bbox"] for p in predicciones],
-        [a["bbox"] for a in cajas_verdad],
-        [0] * len(cajas_verdad),  # iscrowd = 0 en todas
+    predictions = sorted(predictions, key=lambda prediction: prediction["score"], reverse=True)
+    iou_matrix = coco_mask.iou(
+        [prediction["bbox"] for prediction in predictions],
+        [annotation["bbox"] for annotation in true_boxes],
+        [0] * len(true_boxes),  # iscrowd = 0 en todas
     )
-    emparejada = [False] * len(cajas_verdad)
-    for fila in iou:  # una fila por predicción, de mayor a menor confianza
-        candidatas = [
-            indice
-            for indice in range(len(cajas_verdad))
-            if not emparejada[indice] and fila[indice] >= UMBRAL_IOU_RECALL
+    is_matched = [False] * len(true_boxes)
+    for prediction_ious in iou_matrix:  # una fila por predicción, de mayor a menor confianza
+        candidate_box_indices = [
+            box_index
+            for box_index in range(len(true_boxes))
+            if not is_matched[box_index] and prediction_ious[box_index] >= RECALL_IOU_THRESHOLD
         ]
-        if candidatas:
+        if candidate_box_indices:
             # max devuelve la primera si hay empate de IoU.
-            mejor = max(candidatas, key=lambda indice: fila[indice])
-            emparejada[mejor] = True
-    return emparejada
+            best_box_index = max(
+                candidate_box_indices, key=lambda box_index: prediction_ious[box_index]
+            )
+            is_matched[best_box_index] = True
+    return is_matched
 
 
-def recall_por_subcategoria(verdad_fusionada, resultados, nombres=IDS_EMBARCACION_SEADRONESSEE):
+def compute_recall_by_subcategory(
+    merged_ground_truth, predictions, subcategory_names=SEADRONESSEE_VESSEL_CATEGORY_IDS
+):
     """Recall por subcategoría original (``boat``, ``jetski``) a IoU ≥ 0,5.
 
-    Regla exacta en ``REGLA_RECALL_SUBCATEGORIA`` (``emparejar_uno_a_uno``).
+    Regla exacta en ``SUBCATEGORY_RECALL_RULE`` (``match_one_to_one``).
     Se programa aparte porque COCOeval no informa por subcategoría de la verdad.
 
     Devuelve ``{nombre: {"n_verdad", "n_detectadas", "recall"}}``; ``recall``
     es ``None`` si no hay cajas verdaderas de esa subcategoría.
     """
-    verdad_por_imagen = agrupar_por_imagen(verdad_fusionada["annotations"])
-    predicciones_por_imagen = agrupar_por_imagen(resultados)
+    true_boxes_by_image = group_by_image(merged_ground_truth["annotations"])
+    predictions_by_image = group_by_image(predictions)
 
-    n_verdad = {categoria: 0 for categoria in nombres}
-    n_detectadas = {categoria: 0 for categoria in nombres}
+    true_count_by_category = {category_id: 0 for category_id in subcategory_names}
+    detected_count_by_category = {category_id: 0 for category_id in subcategory_names}
 
-    for image_id, cajas_verdad in verdad_por_imagen.items():
-        predicciones = predicciones_por_imagen.get(image_id, [])
-        emparejada = emparejar_uno_a_uno(predicciones, cajas_verdad)
-        for anotacion, detectada in zip(cajas_verdad, emparejada):
-            n_verdad[anotacion["categoria_original"]] += 1
-            if detectada:
-                n_detectadas[anotacion["categoria_original"]] += 1
+    for image_id, true_boxes in true_boxes_by_image.items():
+        image_predictions = predictions_by_image.get(image_id, [])
+        is_matched = match_one_to_one(image_predictions, true_boxes)
+        for annotation, was_detected in zip(true_boxes, is_matched):
+            true_count_by_category[annotation["original_category_id"]] += 1
+            if was_detected:
+                detected_count_by_category[annotation["original_category_id"]] += 1
 
     return {
-        nombre: {
-            "n_verdad": n_verdad[categoria],
-            "n_detectadas": n_detectadas[categoria],
-            "recall": n_detectadas[categoria] / n_verdad[categoria] if n_verdad[categoria] else None,
+        subcategory_name: {
+            "n_verdad": true_count_by_category[category_id],
+            "n_detectadas": detected_count_by_category[category_id],
+            "recall": (
+                detected_count_by_category[category_id] / true_count_by_category[category_id]
+                if true_count_by_category[category_id]
+                else None
+            ),
         }
-        for categoria, nombre in nombres.items()
+        for category_id, subcategory_name in subcategory_names.items()
     }
