@@ -39,7 +39,7 @@ from tfg_uas_ais.correlation.correlate import (
 from tfg_uas_ais.datamodel import AISPosition, Footprint, GeoDetection
 
 T = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)  # instante de la imagen
-HUELLA = Footprint(width_m=200.0, height_m=150.0)
+HUELLA = Footprint(east_extent_m=200.0, north_extent_m=150.0)
 CONFIG = CorrelationConfig()
 
 SIGMA_DET = 6.0  # m, σ de la detección en la «duda combinada 10 m»
@@ -57,7 +57,7 @@ A4 = 224000004
 
 def det(det_id, x, y, sigma):
     """Crea una detección en (x, y) con incertidumbre sigma."""
-    return GeoDetection(det_id=det_id, x_m=x, y_m=y, sigma_m=sigma)
+    return GeoDetection(detection_id=det_id, x_m=x, y_m=y, sigma_m=sigma)
 
 
 def ais(mmsi, x, y, sigma, age_s=5, stale=False):
@@ -68,8 +68,8 @@ def ais(mmsi, x, y, sigma, age_s=5, stale=False):
     return AISPosition(
         mmsi=mmsi, x_m=x, y_m=y, sigma_m=sigma,
         sog_mps=0.0, cog_deg=0.0, ais_class="A", length_m=None,
-        msg_timestamp=T - timedelta(seconds=age_s), age_s=age_s,
-        stale=stale, extrapolated=age_s > 0,
+        message_timestamp_utc=T - timedelta(seconds=age_s), age_s=age_s,
+        is_stale=stale, is_extrapolated=age_s > 0,
     )
 
 
@@ -91,7 +91,7 @@ def resumen(resultados):
     """
     return Counter(
         (r.category,
-         r.detection.det_id if r.detection else None,
+         r.detection.detection_id if r.detection else None,
          r.ais.mmsi if r.ais else None)
         for r in resultados
     )
@@ -101,7 +101,7 @@ def buscar(resultados, det_id=None, mmsi=None):
     """Devuelve el único resultado con esa detección y ese AIS (None = sin él)."""
     encontrados = [
         r for r in resultados
-        if (r.detection.det_id if r.detection else None) == det_id
+        if (r.detection.detection_id if r.detection else None) == det_id
         and (r.ais.mmsi if r.ais else None) == mmsi
     ]
     assert len(encontrados) == 1, f"se esperaba un resultado ({det_id}, {mmsi})"
@@ -117,7 +117,7 @@ def motivos(nota):
 
 def ids_candidatos(resultado):
     """Identificadores de los candidatos, en su orden: det_id o mmsi."""
-    return [c.detection.det_id if c.detection else c.ais.mmsi for c in resultado.candidates]
+    return [c.detection.detection_id if c.detection else c.ais.mmsi for c in resultado.candidates]
 
 
 # --- Paso 1: matriz de costes --------------------------------------------------------
@@ -359,7 +359,7 @@ def test_unpaired_ais_notes_centro_fuera():
 def en_orden(resultados):
     """Lista (no Counter) de (categoría, det_id, mmsi): aquí sí importa el orden."""
     return [(r.category,
-             r.detection.det_id if r.detection else None,
+             r.detection.detection_id if r.detection else None,
              r.ais.mmsi if r.ais else None) for r in resultados]
 
 

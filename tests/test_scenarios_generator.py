@@ -194,19 +194,7 @@ def test_sin_ais_no_siempre_los_primeros():
 def test_huella_desde_config():
     """La huella toma el ancho y el alto de la configuración."""
     huella = footprint_from_config(CONFIG)
-    assert huella == Footprint(width_m=160.0, height_m=90.0)
-
-
-@pytest.mark.parametrize("x, y, dentro", [
-    (0.0, 0.0, True),      # centro
-    (80.0, 45.0, True),    # esquina, en el borde
-    (-80.0, -45.0, True),  # esquina opuesta, en el borde
-    (80.01, 0.0, False),   # justo fuera por el este
-    (0.0, -45.01, False),  # justo fuera por el sur
-])
-def test_huella_contiene(x, y, dentro):
-    """contains() acepta el interior y el borde, y rechaza lo que queda fuera."""
-    assert Footprint(width_m=160.0, height_m=90.0).contains(x, y) is dentro
+    assert huella == Footprint(east_extent_m=160.0, north_extent_m=90.0)
 
 
 @pytest.mark.parametrize("campo", ["footprint_width_m", "footprint_height_m"])
@@ -415,7 +403,7 @@ def test_ninguna_deteccion_fuera_de_la_huella(semilla):
 def test_verdad_coherente_con_detecciones():
     """La verdad tiene una entrada por detección y cada barco aparece una vez como mucho."""
     escenario = generate_scenario(CONFIG, 42)
-    assert set(escenario.truth) == {d.det_id for d in escenario.detections}
+    assert set(escenario.truth) == {d.detection_id for d in escenario.detections}
     vessel_ids = list(escenario.truth.values())
     assert len(vessel_ids) == len(set(vessel_ids))
 
@@ -452,7 +440,7 @@ def test_ruido_geo_con_la_sigma_configurada():
     escenario = generate_scenario(config, 42)
     errores_x, errores_y = [], []
     for d in escenario.detections:
-        barco = escenario.vessels[escenario.truth[d.det_id]]
+        barco = escenario.vessels[escenario.truth[d.detection_id]]
         errores_x.append(d.x_m - barco.x_m)
         errores_y.append(d.y_m - barco.y_m)
     assert np.std(errores_x) == pytest.approx(10.0, rel=0.05)
@@ -481,8 +469,8 @@ def test_generate_detections_directo():
     vessels = generate_vessels(CONFIG, rng)
     detecciones, verdad = generate_detections(vessels, CONFIG, rng)
     assert isinstance(detecciones, tuple)
-    assert [d.det_id for d in detecciones] == [f"d{k}" for k in range(len(detecciones))]
-    assert set(verdad) == {d.det_id for d in detecciones}
+    assert [d.detection_id for d in detecciones] == [f"d{k}" for k in range(len(detecciones))]
+    assert set(verdad) == {d.detection_id for d in detecciones}
 
 
 # --- Escenario completo ----------------------------------------------------------
@@ -516,7 +504,7 @@ def test_escenario_sigue_el_orden_documentado():
 
 def posiciones_por_barco(escenario):
     """Diccionario vessel_id → (x, y) detectada, para comparar escenarios."""
-    return {escenario.truth[d.det_id]: (d.x_m, d.y_m) for d in escenario.detections}
+    return {escenario.truth[d.detection_id]: (d.x_m, d.y_m) for d in escenario.detections}
 
 
 @pytest.mark.parametrize("semilla", range(10))

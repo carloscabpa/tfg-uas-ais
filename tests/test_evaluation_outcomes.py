@@ -35,7 +35,7 @@ VERDAD = {CON_AIS: A1, SIN_AIS: None}
 
 def det(det_id):
     """Crea una detección; la posición no influye en la evaluación."""
-    return GeoDetection(det_id=det_id, x_m=0.0, y_m=0.0, sigma_m=10.0)
+    return GeoDetection(detection_id=det_id, x_m=0.0, y_m=0.0, sigma_m=10.0)
 
 
 def ais(mmsi):
@@ -43,7 +43,7 @@ def ais(mmsi):
     return AISPosition(
         mmsi=mmsi, x_m=0.0, y_m=0.0, sigma_m=10.0,
         sog_mps=0.0, cog_deg=0.0, ais_class="A", length_m=None,
-        msg_timestamp=T, age_s=0.0, stale=False, extrapolated=False,
+        message_timestamp_utc=T, age_s=0.0, is_stale=False, is_extrapolated=False,
     )
 
 
@@ -167,7 +167,7 @@ def test_true_mmsi_by_detection():
     """Cada detección recibe el MMSI de su barco real, o None si no lleva AIS."""
     escenario = generate_scenario(TODOS_VISIBLES, seed=0)
     verdad = true_mmsi_by_detection(escenario)
-    assert set(verdad) == {d.det_id for d in escenario.detections}
+    assert set(verdad) == {d.detection_id for d in escenario.detections}
     for det_id, mmsi in verdad.items():
         assert mmsi == escenario.vessels[escenario.truth[det_id]].mmsi
     sin_ais = sum(1 for b in escenario.vessels if not b.has_ais)

@@ -78,7 +78,7 @@ def test_varios_mensajes_usa_el_ultimo_anterior():
         mensaje(segundos_antes=-5.0, x=4.0),   # posterior a la imagen
     ]
     (posicion,) = estimate_positions(mensajes, T, CONFIG)
-    assert posicion.msg_timestamp == T - timedelta(seconds=10.0)
+    assert posicion.message_timestamp_utc == T - timedelta(seconds=10.0)
     assert posicion.x_m == 2.0  # sog = 0: no se desplaza
     assert posicion.age_s == 10.0
 
@@ -113,7 +113,7 @@ def test_sigma_calculada_a_mano():
     """σ = σ_gps + k · sog · edad = 10 + 0,1 · 8 · 30 = 34 m."""
     (posicion,) = estimate_positions([mensaje(segundos_antes=30.0, sog=8.0)], T, CONFIG)
     assert posicion.sigma_m == pytest.approx(34.0)
-    assert posicion.extrapolated is True
+    assert posicion.is_extrapolated is True
 
 
 def test_extrapolacion_hacia_el_este():
@@ -128,8 +128,8 @@ def test_frontera_stale():
     """Con edad = max_age_s no es stale; con un poco más, sí."""
     en_limite = estimate_positions([mensaje(segundos_antes=60.0)], T, CONFIG)[0]
     pasado = estimate_positions([mensaje(segundos_antes=60.001)], T, CONFIG)[0]
-    assert en_limite.stale is False
-    assert pasado.stale is True
+    assert en_limite.is_stale is False
+    assert pasado.is_stale is True
 
 
 def test_edad_cero():
@@ -137,7 +137,7 @@ def test_edad_cero():
     m = mensaje(segundos_antes=0.0, x=12.5, y=-7.0, sog=5.0, cog=45.0)
     (posicion,) = estimate_positions([m], T, CONFIG)
     assert posicion.age_s == 0.0
-    assert posicion.extrapolated is False
+    assert posicion.is_extrapolated is False
     assert (posicion.x_m, posicion.y_m) == (12.5, -7.0)
     assert posicion.sigma_m == CONFIG.sigma_gps_m
 

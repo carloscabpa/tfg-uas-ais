@@ -182,7 +182,8 @@ class Vessel:
 
 def footprint_from_config(config: ScenarioConfig) -> Footprint:
     """Construye la huella a partir del ancho y alto de la configuración."""
-    return Footprint(width_m=config.footprint_width_m, height_m=config.footprint_height_m)
+    return Footprint(east_extent_m=config.footprint_width_m,
+                     north_extent_m=config.footprint_height_m)
 
 
 def generate_vessels(config: ScenarioConfig, rng: np.random.Generator) -> tuple[Vessel, ...]:
@@ -347,7 +348,7 @@ def generate_detections(
     for k, indice in enumerate(rng.permutation(len(detectados))):
         vessel_id, x, y = detectados[int(indice)]
         det_id = f"d{k}"
-        detecciones.append(GeoDetection(det_id=det_id, x_m=x, y_m=y, sigma_m=config.sigma_geo_m))
+        detecciones.append(GeoDetection(detection_id=det_id, x_m=x, y_m=y, sigma_m=config.sigma_geo_m))
         verdad[det_id] = vessel_id
 
     return tuple(detecciones), verdad

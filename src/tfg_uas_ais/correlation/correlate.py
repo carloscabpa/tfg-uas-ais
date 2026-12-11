@@ -201,7 +201,7 @@ def pair_notes(
         notas.append(NOTA_ALTERNATIVA)
     if c1 > config.k_borde:
         notas.append(NOTA_BARRERA)
-    if ais_positions[j].stale:
+    if ais_positions[j].is_stale:
         notas.append(NOTA_OBSOLETO)
     return notas
 
@@ -222,7 +222,7 @@ def unpaired_ais_notes(ais: AISPosition, footprint: Footprint) -> list[str]:
     ValueError.
     """
     notas = []
-    if ais.stale:
+    if ais.is_stale:
         notas.append(NOTA_OBSOLETO_SIN_PAREJA)
     if ais.sigma_m > footprint.distance_to_edge_m(ais.x_m, ais.y_m):
         notas.append(NOTA_BORDE)
@@ -249,13 +249,13 @@ def correlate(
 
     Lanza ValueError si hay ``det_id`` o MMSI repetidos.
     """
-    _exigir_unicos("det_id", [d.det_id for d in detections])
+    _exigir_unicos("det_id", [d.detection_id for d in detections])
     _exigir_unicos("mmsi", [a.mmsi for a in ais_positions])
 
     # Se ordena la entrada para que el resultado no dependa del orden en que
     # llegan los datos, ni siquiera en un empate de costes (SciPy desempata
     # por posición en la matriz). Además, así las parejas salen por det_id.
-    detections = sorted(detections, key=lambda d: d.det_id)
+    detections = sorted(detections, key=lambda d: d.detection_id)
     ais_positions = sorted(ais_positions, key=lambda a: a.mmsi)
 
     costs = cost_matrix(detections, ais_positions, config.fixed_scale_m)

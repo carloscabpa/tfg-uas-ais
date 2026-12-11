@@ -122,10 +122,10 @@ def estimate_positions(
             cog_deg=mensaje.cog_deg,
             ais_class=mensaje.ais_class,
             length_m=mensaje.length_m,
-            msg_timestamp=mensaje.timestamp_utc,
+            message_timestamp_utc=mensaje.timestamp_utc,
             age_s=edad,
             # 6. Indicadores de calidad de la información.
-            stale=edad > config.max_age_s,
-            extrapolated=edad > 0,
+            is_stale=edad > config.max_age_s,
+            is_extrapolated=edad > 0,
         ))
     return tuple(posiciones)

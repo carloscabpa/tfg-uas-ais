@@ -113,7 +113,7 @@ def count_detection_outcomes(
         if resultado.detection is None:
             continue  # ais_sin_deteccion: no se evalúa en este recuento
 
-        det_id = resultado.detection.det_id
+        det_id = resultado.detection.detection_id
         _exigir(det_id in true_mmsi,
                 f"la detección {det_id!r} no está en la verdad")
         _exigir(det_id not in vistas,

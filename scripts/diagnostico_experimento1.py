@@ -88,7 +88,7 @@ def wrong_pair_origins(config_escenario: ScenarioConfig, config_ais: AISConfig,
             for resultado in resultados:
                 if resultado.detection is None or resultado.ais is None:
                     continue  # solo parejas
-                mmsi_real = verdad[resultado.detection.det_id]
+                mmsi_real = verdad[resultado.detection.detection_id]
                 if resultado.ais.mmsi == mmsi_real:
                     continue  # pareja correcta
                 elegido = barco_por_mmsi[resultado.ais.mmsi]

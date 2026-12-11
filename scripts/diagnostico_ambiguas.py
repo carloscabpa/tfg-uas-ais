@@ -113,10 +113,10 @@ def run_ambiguous_details(n_barcos, retrasos, semillas):
                         else:
                             tipo_alt = ""
                         c2_min = min((c.normalized_cost for c in alt_ais + alt_det), default=None)
-                        mmsi_real = verdad[r.detection.det_id]
+                        mmsi_real = verdad[r.detection.detection_id]
                         detalle.append({
                             "n_vessels": n_vessels, "retraso_s": retraso, "semilla": semilla,
-                            "modo": modo, "det_id": r.detection.det_id, "mmsi_propuesto": r.ais.mmsi,
+                            "modo": modo, "det_id": r.detection.detection_id, "mmsi_propuesto": r.ais.mmsi,
                             "motivos": motivos, "tipo_alternativa": tipo_alt,
                             "c1": round(c1, 4),
                             "c2_min_alternativa": None if c2_min is None else round(c2_min, 4),
@@ -126,7 +126,7 @@ def run_ambiguous_details(n_barcos, retrasos, semillas):
                             "mmsi_real_entre_alternativas":
                                 mmsi_real is not None and any(c.ais.mmsi == mmsi_real for c in alt_ais),
                             "clase_ais": r.ais.ais_class, "edad_s": round(r.ais.age_s, 3),
-                            "stale": r.ais.stale,
+                            "stale": r.ais.is_stale,
                         })
     return detalle, por_escenario
 
