@@ -204,7 +204,7 @@ def test_con_ais_obsoleto_no_hay_compatibles(semilla):
     La edad es 60 s + U[0, intervalo], mayor que max_age_s = 60 s, y la
     correlación marca como ambigua toda pareja con un AIS obsoleto.
     """
-    config = replace(ScenarioConfig(), ais_delay_s=AISConfig().max_age_s)
+    config = replace(ScenarioConfig(), ais_delay_s=AISConfig().stale_after_s)
     _, recuentos, _ = evaluar(config, semilla)
     assert recuentos["acierto"] == 0
     assert recuentos["error_peligroso"] == 0

@@ -312,7 +312,7 @@ def draw_figure(resumen: list[dict], ruta_sin_extension: Path) -> None:
         "normalizado": "Barrera normalizada (crece con la edad)",
         "fijo": f"Barrera fija ({barrera_fija_m:.0f} m)",
     }
-    etiqueta_max_edad = (f"Edad máxima ({CONFIG_AIS.max_age_s:.0f} s): "
+    etiqueta_max_edad = (f"Edad máxima ({CONFIG_AIS.stale_after_s:.0f} s): "
                          "AIS obsoleto a partir de aquí")
     retrasos = sorted({linea["retraso_s"] for linea in resumen})
     # Elementos de la leyenda: se guardan al dibujar (son iguales en todos los
@@ -333,7 +333,7 @@ def draw_figure(resumen: list[dict], ruta_sin_extension: Path) -> None:
                 marker=ESTILO_MODO[modo]["marker"],
                 markersize=5, linewidth=2, elinewidth=1, capsize=3,
             )
-        linea_max_edad = eje.axvline(CONFIG_AIS.max_age_s, color=COLOR_LINEA_MAX_EDAD,
+        linea_max_edad = eje.axvline(CONFIG_AIS.stale_after_s, color=COLOR_LINEA_MAX_EDAD,
                                      linestyle="--", linewidth=1)
 
         eje.set_title(titulo, fontsize=10, color=COLOR_TEXTO, loc="left")

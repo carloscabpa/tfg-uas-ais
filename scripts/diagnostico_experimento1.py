@@ -48,7 +48,7 @@ DIAGNOSTICOS = {
     "referencia (por defecto, 20 barcos)": (exp1.CONFIG_ESCENARIO, exp1.CONFIG_AIS),
     "(a) ruido casi nulo": (SIN_RUIDO, replace(exp1.CONFIG_AIS, sigma_gps_m=MINIMO_M)),
     "(a') ruido casi nulo y drift_k = 0":
-        (SIN_RUIDO, replace(exp1.CONFIG_AIS, sigma_gps_m=MINIMO_M, drift_k=0.0)),
+        (SIN_RUIDO, replace(exp1.CONFIG_AIS, sigma_gps_m=MINIMO_M, drift_factor=0.0)),
     "(b) 5 barcos en la zona": (replace(exp1.CONFIG_ESCENARIO, n_vessels=5), exp1.CONFIG_AIS),
 }
 
