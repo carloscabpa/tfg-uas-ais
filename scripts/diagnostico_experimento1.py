@@ -33,7 +33,7 @@ import experimento1_edad_ais as exp1
 
 from tfg_uas_ais.ais.estimation import AISConfig, estimate_positions
 from tfg_uas_ais.correlation.correlate import correlate
-from tfg_uas_ais.evaluation.outcomes import true_mmsi_by_detection
+from tfg_uas_ais.evaluation.outcomes import build_true_mmsi_by_detection
 from tfg_uas_ais.scenarios.generator import ScenarioConfig, generate_scenario
 
 SEMILLAS = tuple(range(50))
@@ -77,7 +77,7 @@ def wrong_pair_origins(config_escenario: ScenarioConfig, config_ais: AISConfig,
         escenario = generate_scenario(config_escenario, semilla)
         posiciones = estimate_positions(escenario.ais_messages,
                                         config_escenario.image_timestamp_utc, config_ais)
-        verdad = true_mmsi_by_detection(escenario)
+        verdad = build_true_mmsi_by_detection(escenario)
         barco_por_mmsi = {b.mmsi: b for b in escenario.vessels if b.has_ais}
         # vessel_id de los detectados.
         detectados = set(escenario.true_vessel_id_by_detection.values())

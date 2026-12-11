@@ -24,8 +24,8 @@ Un barco sin AIS emparejado con cualquier MMSI es siempre «no es el suyo».
 
 Hay dos funciones para separar responsabilidades:
 
-- ``true_mmsi_by_detection`` traduce la verdad de un ``Scenario`` simulado a
-  ``det_id → MMSI real`` (o None). Es la única que conoce el simulador.
+- ``build_true_mmsi_by_detection`` traduce la verdad de un ``Scenario`` simulado
+  a ``detection_id → MMSI real`` (o None). Es la única que conoce el simulador.
 - ``count_detection_outcomes`` solo necesita los resultados de ``correlate`` y
   ese diccionario, así que serviría igual con datos reales etiquetados.
 """
@@ -37,7 +37,7 @@ from tfg_uas_ais.scenarios.generator import Scenario
 
 # Los seis casos, en un orden fijo (el de la tabla). Lo usan la función de
 # recuento, los tests y el script del experimento (columnas del CSV).
-CASOS = (
+OUTCOMES = (
     "acierto",
     "ambigua_correcta",
     "ambigua_incorrecta",
@@ -47,83 +47,86 @@ CASOS = (
 )
 
 
-def _exigir(condicion: bool, mensaje: str) -> None:
+def _require(condition: bool, error_message: str) -> None:
     """Lanza ValueError con el mensaje dado si la condición no se cumple."""
-    if not condicion:
-        raise ValueError(mensaje)
+    if not condition:
+        raise ValueError(error_message)
 
 
-def true_mmsi_by_detection(scenario: Scenario) -> dict[str, int | None]:
+def build_true_mmsi_by_detection(scenario: Scenario) -> dict[str, int | None]:
     """Devuelve, para cada detección del escenario, el MMSI de su barco real.
 
-    La verdad del escenario guarda ``det_id → vessel_id``; el MMSI está en el
-    ``Vessel``. El resultado es ``det_id → mmsi``, con None si el barco real
-    no lleva AIS.
+    La verdad del escenario (``true_vessel_id_by_detection``) guarda
+    ``detection_id → vessel_id``; el MMSI está en el ``Vessel``. El resultado
+    es ``detection_id → mmsi``, con None si el barco real no lleva AIS.
     """
-    mmsi_por_barco = {barco.vessel_id: barco.mmsi for barco in scenario.vessels}
-    return {det_id: mmsi_por_barco[vessel_id]
-            for det_id, vessel_id in scenario.true_vessel_id_by_detection.items()}
+    mmsi_by_vessel_id = {vessel.vessel_id: vessel.mmsi for vessel in scenario.vessels}
+    return {detection_id: mmsi_by_vessel_id[vessel_id]
+            for detection_id, vessel_id in scenario.true_vessel_id_by_detection.items()}
 
 
-def _caso(categoria: str, mmsi_elegido: int | None, mmsi_real: int | None) -> str:
+def _classify_outcome(category: str, chosen_mmsi: int | None, true_mmsi: int | None) -> str:
     """Caso de una detección según la tabla del módulo.
 
-    ``mmsi_elegido`` es el MMSI que el sistema emparejó con la detección (None
-    si la dejó sin AIS) y ``mmsi_real`` el de su barco (None si no lleva AIS).
-    Como el MMSI elegido nunca es None en una pareja, ``mmsi_elegido ==
-    mmsi_real`` es falso siempre que el barco real no lleva AIS.
+    ``chosen_mmsi`` es el MMSI que el sistema emparejó con la detección (None
+    si la dejó sin AIS) y ``true_mmsi`` el de su barco (None si no lleva AIS).
+    Como el MMSI elegido nunca es None en una pareja, ``chosen_mmsi ==
+    true_mmsi`` es falso siempre que el barco real no lleva AIS.
     """
-    if categoria == "deteccion_sin_ais":
-        return "falsa_alarma" if mmsi_real is not None else "discrepancia_correcta"
+    if category == "deteccion_sin_ais":
+        return "falsa_alarma" if true_mmsi is not None else "discrepancia_correcta"
 
-    es_el_suyo = mmsi_elegido == mmsi_real
-    if categoria == "compatible":
-        return "acierto" if es_el_suyo else "error_peligroso"
+    is_own_mmsi = chosen_mmsi == true_mmsi
+    if category == "compatible":
+        return "acierto" if is_own_mmsi else "error_peligroso"
     # Solo queda "ambigua": "ais_sin_deteccion" no tiene detección y no llega aquí.
-    return "ambigua_correcta" if es_el_suyo else "ambigua_incorrecta"
+    return "ambigua_correcta" if is_own_mmsi else "ambigua_incorrecta"
 
 
 def count_detection_outcomes(
     results: Sequence[CorrelationResult],
-    true_mmsi: dict[str, int | None],
+    true_mmsi_by_detection: dict[str, int | None],
 ) -> tuple[dict[str, int], int]:
     """Cuenta en qué caso ha caído cada detección.
 
-    ``results`` es la salida de ``correlate`` y ``true_mmsi`` la verdad:
-    ``det_id → MMSI`` del barco real, o None si no lleva AIS.
+    ``results`` es la salida de ``correlate`` y ``true_mmsi_by_detection`` la
+    verdad: ``detection_id → MMSI`` del barco real, o None si no lleva AIS.
 
-    Devuelve ``(recuentos, n_detecciones)``:
+    Devuelve ``(outcome_counts, n_detections)``:
 
-    - ``recuentos``: un diccionario con los seis ``CASOS`` como claves, en ese
-      orden y siempre presentes (aunque valgan 0).
-    - ``n_detecciones``: el número de detecciones de la verdad, para poder
+    - ``outcome_counts``: un diccionario con los seis ``OUTCOMES`` como claves,
+      en ese orden y siempre presentes (aunque valgan 0).
+    - ``n_detections``: el número de detecciones de la verdad, para poder
       calcular porcentajes. La suma de los recuentos siempre es igual.
 
     Los resultados ``ais_sin_deteccion`` (sin detección) **no se evalúan** en
     este recuento, que es por detección: el experimento 1 no mide ese caso.
 
-    Lanza ValueError si un ``det_id`` de los resultados no está en la verdad,
-    si una detección aparece dos veces o si falta alguna detección de la
-    verdad. Así la suma igual a ``n_detecciones`` está comprobada, no supuesta.
+    Lanza ValueError si un ``detection_id`` de los resultados no está en la
+    verdad, si una detección aparece dos veces o si falta alguna detección de
+    la verdad. Así la suma igual a ``n_detections`` está comprobada, no supuesta.
     """
-    recuentos = {caso: 0 for caso in CASOS}
-    vistas = set()
+    outcome_counts = {outcome: 0 for outcome in OUTCOMES}
+    seen_detection_ids = set()
 
-    for resultado in results:
-        if resultado.detection is None:
+    for result in results:
+        if result.detection is None:
             continue  # ais_sin_deteccion: no se evalúa en este recuento
 
-        det_id = resultado.detection.detection_id
-        _exigir(det_id in true_mmsi,
-                f"la detección {det_id!r} no está en la verdad")
-        _exigir(det_id not in vistas,
-                f"la detección {det_id!r} aparece más de una vez en los resultados")
-        vistas.add(det_id)
+        detection_id = result.detection.detection_id
+        _require(detection_id in true_mmsi_by_detection,
+                 f"la detección {detection_id!r} no está en la verdad")
+        _require(detection_id not in seen_detection_ids,
+                 f"la detección {detection_id!r} aparece más de una vez en los resultados")
+        seen_detection_ids.add(detection_id)
 
-        mmsi_elegido = resultado.ais.mmsi if resultado.ais is not None else None
-        recuentos[_caso(resultado.category, mmsi_elegido, true_mmsi[det_id])] += 1
+        chosen_mmsi = result.ais.mmsi if result.ais is not None else None
+        outcome = _classify_outcome(result.category, chosen_mmsi,
+                                    true_mmsi_by_detection[detection_id])
+        outcome_counts[outcome] += 1
 
-    faltan = sorted(set(true_mmsi) - vistas)
-    _exigir(not faltan, f"faltan detecciones de la verdad en los resultados: {faltan}")
+    missing_detection_ids = sorted(set(true_mmsi_by_detection) - seen_detection_ids)
+    _require(not missing_detection_ids,
+             f"faltan detecciones de la verdad en los resultados: {missing_detection_ids}")
 
-    return recuentos, len(true_mmsi)
+    return outcome_counts, len(true_mmsi_by_detection)

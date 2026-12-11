@@ -32,7 +32,7 @@ from tfg_uas_ais.ais.estimation import estimate_positions
 from tfg_uas_ais.correlation.correlate import (
     NOTE_CLOSE_ALTERNATIVE, NOTE_NEAR_GATE, NOTE_SEPARATOR, NOTE_STALE_AIS, correlate)
 from tfg_uas_ais.evaluation.outcomes import (
-    count_detection_outcomes, true_mmsi_by_detection)
+    build_true_mmsi_by_detection, count_detection_outcomes)
 from tfg_uas_ais.scenarios.generator import generate_scenario
 
 RETRASOS = (0.0, 30.0, 60.0)
@@ -85,7 +85,7 @@ def run_ambiguous_details(n_barcos, retrasos, semillas):
                 esc = generate_scenario(config, semilla)
                 posiciones = estimate_positions(esc.ais_messages, config.image_timestamp_utc,
                                                 exp1.CONFIG_AIS)
-                verdad = true_mmsi_by_detection(esc)
+                verdad = build_true_mmsi_by_detection(esc)
                 for modo, cfg in exp1.correlation_configs(config, exp1.CONFIG_AIS).items():
                     resultados = correlate(esc.detections, posiciones, esc.footprint, cfg)
                     recuentos, n_det = count_detection_outcomes(resultados, verdad)
@@ -155,7 +155,8 @@ def verify_against_experiment1(detalle, por_escenario, claves):
         # Coincidencia semilla a semilla de los seis casos.
         ref_por_semilla = {int(f["semilla"]): f for f in suyas}
         iguales = all(
-            all(f[c] == int(ref_por_semilla[f["semilla"]][c]) for c in exp1.CASOS + ("n_detecciones",))
+            all(f[c] == int(ref_por_semilla[f["semilla"]][c])
+                for c in exp1.OUTCOMES + ("n_detecciones",))
             for f in mias)
         tot_detalle = sum(1 for x in detalle if (x["n_vessels"], x["retraso_s"], x["modo"]) == (n, d, m))
         # Media por escenario (como resumen.csv): ambigua = correcta + incorrecta.

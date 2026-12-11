@@ -10,7 +10,7 @@ import pytest
 
 # scripts/ está en las rutas de búsqueda gracias a tests/conftest.py.
 import experimento1_edad_ais as experimento1
-from tfg_uas_ais.evaluation.outcomes import CASOS
+from tfg_uas_ais.evaluation.outcomes import OUTCOMES
 
 
 def leer_csv(ruta):
@@ -33,7 +33,7 @@ def test_decimal_es():
 
 def test_summarize_media_dt_ic_y_exclusion():
     """Media, desviación típica e IC 95 % en %, excluyendo escenarios sin detecciones."""
-    vacios = {caso: 0 for caso in CASOS}
+    vacios = {caso: 0 for caso in OUTCOMES}
     comun = {"n_vessels": 5, "retraso_s": 0.0, "modo": "fijo"}
     filas = [
         {**comun, "semilla": 0, "n_detecciones": 2,
@@ -58,7 +58,7 @@ def test_summarize_media_dt_ic_y_exclusion():
 
 def test_summarize_separa_densidades():
     """Filas de distinta densidad con el mismo retraso y modo van a grupos distintos."""
-    vacios = {caso: 0 for caso in CASOS}
+    vacios = {caso: 0 for caso in OUTCOMES}
     filas = [
         {"n_vessels": n, "retraso_s": 0.0, "modo": "fijo", "semilla": s,
          "n_detecciones": 1, **vacios, "acierto": 1}
@@ -72,7 +72,7 @@ def test_summarize_separa_densidades():
 def fila(semilla, modo, n_detecciones, **recuentos):
     """Fila de resultados a mano (densidad 5, retraso 0); los casos no dados valen 0."""
     return {"n_vessels": 5, "retraso_s": 0.0, "semilla": semilla, "modo": modo,
-            "n_detecciones": n_detecciones, **{caso: 0 for caso in CASOS}, **recuentos}
+            "n_detecciones": n_detecciones, **{caso: 0 for caso in OUTCOMES}, **recuentos}
 
 
 def test_paired_differences_a_mano():
@@ -149,7 +149,7 @@ def test_run_experiment_pequeno(tmp_path):
     assert len(filas) == len(n_barcos) * len(retrasos) * len(semillas) * len(experimento1.MODOS)
     assert {int(fila["n_vessels"]) for fila in filas} == set(n_barcos)
     for fila in filas:
-        assert sum(int(fila[caso]) for caso in CASOS) == int(fila["n_detecciones"])
+        assert sum(int(fila[caso]) for caso in OUTCOMES) == int(fila["n_detecciones"])
 
     # Números aleatorios comunes: misma densidad y semilla → mismas detecciones
     # en todos los retrasos y modos.

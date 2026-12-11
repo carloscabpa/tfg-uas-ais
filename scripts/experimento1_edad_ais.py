@@ -52,9 +52,9 @@ from matplotlib.figure import Figure
 from tfg_uas_ais.ais.estimation import AISConfig, estimate_positions
 from tfg_uas_ais.correlation.correlate import CorrelationConfig, correlate
 from tfg_uas_ais.evaluation.outcomes import (
-    CASOS,
+    OUTCOMES,
+    build_true_mmsi_by_detection,
     count_detection_outcomes,
-    true_mmsi_by_detection,
 )
 from tfg_uas_ais.scenarios.generator import ScenarioConfig, generate_scenario
 
@@ -83,7 +83,7 @@ GRUPOS = {
     "pareja_equivocada": ("error_peligroso", "ambigua_incorrecta"),
 }
 # Qué casos suma cada métrica del resumen: cada caso por separado y los grupos.
-COMPONENTES = {caso: (caso,) for caso in CASOS} | GRUPOS
+COMPONENTES = {caso: (caso,) for caso in OUTCOMES} | GRUPOS
 
 # Comparación pareada: métricas en las que se calcula, escenario a escenario,
 # la diferencia normalizado − fijo (en puntos porcentuales).
@@ -153,7 +153,7 @@ def run_scenario(
     escenario = generate_scenario(config_escenario, semilla)
     posiciones = estimate_positions(escenario.ais_messages, config_escenario.image_timestamp_utc,
                                     config_ais)
-    verdad = true_mmsi_by_detection(escenario)
+    verdad = build_true_mmsi_by_detection(escenario)
 
     filas = []
     for modo, config_correlacion in correlation_configs(config_escenario, config_ais).items():
