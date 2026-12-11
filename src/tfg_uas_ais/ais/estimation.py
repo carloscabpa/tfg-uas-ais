@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from tfg_uas_ais.datamodel import AISMessage, AISPosition
-from tfg_uas_ais.kinematics import velocity_components
+from tfg_uas_ais.kinematics import compute_velocity_components
 
 
 def _exigir(condicion: bool, mensaje: str) -> None:
@@ -109,12 +109,13 @@ def estimate_positions(
             continue  # demasiado antiguo: se ignora
 
         # 4. Extrapolación desde la posición del mensaje.
-        vx, vy = velocity_components(mensaje.sog_mps, mensaje.cog_deg)
+        east_velocity_mps, north_velocity_mps = compute_velocity_components(
+            mensaje.sog_mps, mensaje.cog_deg)
 
         posiciones.append(AISPosition(
             mmsi=mmsi,
-            x_m=mensaje.x_m + vx * edad,
-            y_m=mensaje.y_m + vy * edad,
+            x_m=mensaje.x_m + east_velocity_mps * edad,
+            y_m=mensaje.y_m + north_velocity_mps * edad,
             # 5. Incertidumbre que crece con la distancia que pudo recorrer.
             sigma_m=config.sigma_gps_m + config.drift_k * mensaje.sog_mps * edad,
             sog_mps=mensaje.sog_mps,

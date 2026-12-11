@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
-from tfg_uas_ais.kinematics import velocity_components
+from tfg_uas_ais.kinematics import compute_velocity_components
 from tfg_uas_ais.scenarios.generator import (
     Footprint,
     ScenarioConfig,
@@ -273,9 +273,9 @@ def test_sin_ruido_posicion_exacta():
     for m in mensajes:
         b = barco_por_mmsi[m.mmsi]
         edad = (SIN_RUIDO.t_image_utc - m.timestamp_utc).total_seconds()
-        vx, vy = velocity_components(b.sog_mps, b.cog_deg)
-        assert m.x_m == b.x_m - vx * edad
-        assert m.y_m == b.y_m - vy * edad
+        east_velocity_mps, north_velocity_mps = compute_velocity_components(b.sog_mps, b.cog_deg)
+        assert m.x_m == b.x_m - east_velocity_mps * edad
+        assert m.y_m == b.y_m - north_velocity_mps * edad
 
 
 def test_sin_ruido_sog_y_cog_reales():
@@ -375,9 +375,9 @@ def test_retraso_envejece_cada_mensaje(semilla):
         assert m_con.sog_mps == m_sin.sog_mps
         assert m_con.cog_deg == m_sin.cog_deg
         b = barco_por_mmsi[m_con.mmsi]
-        vx, vy = velocity_components(b.sog_mps, b.cog_deg)
-        assert m_con.x_m == pytest.approx(m_sin.x_m - vx * RETRASO_S, abs=1e-9)
-        assert m_con.y_m == pytest.approx(m_sin.y_m - vy * RETRASO_S, abs=1e-9)
+        east_velocity_mps, north_velocity_mps = compute_velocity_components(b.sog_mps, b.cog_deg)
+        assert m_con.x_m == pytest.approx(m_sin.x_m - east_velocity_mps * RETRASO_S, abs=1e-9)
+        assert m_con.y_m == pytest.approx(m_sin.y_m - north_velocity_mps * RETRASO_S, abs=1e-9)
 
 
 @pytest.mark.parametrize("semilla", range(5))

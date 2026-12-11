@@ -37,7 +37,7 @@ import numpy as np
 # Footprint se define en datamodel (la usa también la correlación); al
 # importarla aquí sigue disponible como tfg_uas_ais.scenarios.generator.Footprint.
 from tfg_uas_ais.datamodel import AISMessage, Footprint, GeoDetection
-from tfg_uas_ais.kinematics import velocity_components, wrap_cog_deg
+from tfg_uas_ais.kinematics import compute_velocity_components, wrap_cog_deg
 
 # Prefijo MID de España en los MMSI (Maritime Identification Digits).
 MMSI_PREFIX = 224_000_000
@@ -278,10 +278,11 @@ def generate_ais_messages(
         edad = (t - instante).total_seconds()  # edad tras redondear a µs
 
         # 3. Posición en el instante del mensaje, más ruido del GPS.
-        vx, vy = velocity_components(barco.sog_mps, barco.cog_deg)
+        east_velocity_mps, north_velocity_mps = compute_velocity_components(
+            barco.sog_mps, barco.cog_deg)
         ruido_x, ruido_y = rng.normal(0.0, config.sigma_gps_m, size=2)
-        x = barco.x_m - vx * edad + float(ruido_x)
-        y = barco.y_m - vy * edad + float(ruido_y)
+        x = barco.x_m - east_velocity_mps * edad + float(ruido_x)
+        y = barco.y_m - north_velocity_mps * edad + float(ruido_y)
 
         # 4. Velocidad y rumbo enviados, con ruido.
         sog = max(0.0, barco.sog_mps + float(rng.normal(0.0, config.sigma_sog_mps)))

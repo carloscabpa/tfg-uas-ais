@@ -15,13 +15,16 @@ sentido horario.
 import math
 
 
-def velocity_components(sog_mps: float, cog_deg: float) -> tuple[float, float]:
-    """Descompone velocidad y rumbo náutico en componentes (vx este, vy norte), en m/s.
+def compute_velocity_components(sog_mps: float, cog_deg: float) -> tuple[float, float]:
+    """Descompone velocidad y rumbo náutico en sus componentes hacia el este y hacia el norte.
+
+    Devuelve (velocidad hacia el este, velocidad hacia el norte) en m/s.
 
     El rumbo náutico se mide desde el norte en sentido horario, al revés que el
     ángulo matemático (desde el este, antihorario). Por eso el seno va con el
     eje este y el coseno con el norte: con cog = 0° el barco va al norte
-    (vx = 0, vy = sog) y con cog = 90° va al este (vx = sog, vy ≈ 0).
+    (componente este 0 y componente norte igual a sog) y con cog = 90° va al
+    este (componente este igual a sog y componente norte ≈ 0).
     """
     cog_rad = math.radians(cog_deg)
     return sog_mps * math.sin(cog_rad), sog_mps * math.cos(cog_rad)
@@ -35,5 +38,5 @@ def wrap_cog_deg(cog_deg: float) -> float:
     negativo minúsculo (p. ej. -1e-14) da 360.0 por redondeo, así que ese
     resultado se convierte en 0.0, que es el mismo rumbo.
     """
-    resultado = cog_deg % 360.0
-    return 0.0 if resultado == 360.0 else resultado
+    wrapped_deg = cog_deg % 360.0
+    return 0.0 if wrapped_deg == 360.0 else wrapped_deg
