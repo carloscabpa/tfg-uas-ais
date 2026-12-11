@@ -62,7 +62,7 @@ def true_mmsi_by_detection(scenario: Scenario) -> dict[str, int | None]:
     """
     mmsi_por_barco = {barco.vessel_id: barco.mmsi for barco in scenario.vessels}
     return {det_id: mmsi_por_barco[vessel_id]
-            for det_id, vessel_id in scenario.truth.items()}
+            for det_id, vessel_id in scenario.true_vessel_id_by_detection.items()}
 
 
 def _caso(categoria: str, mmsi_elegido: int | None, mmsi_real: int | None) -> str:

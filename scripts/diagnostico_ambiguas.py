@@ -83,7 +83,8 @@ def run_ambiguous_details(n_barcos, retrasos, semillas):
             config = replace(exp1.CONFIG_ESCENARIO, n_vessels=n_vessels, ais_delay_s=retraso)
             for semilla in semillas:
                 esc = generate_scenario(config, semilla)
-                posiciones = estimate_positions(esc.ais_messages, config.t_image_utc, exp1.CONFIG_AIS)
+                posiciones = estimate_positions(esc.ais_messages, config.image_timestamp_utc,
+                                                exp1.CONFIG_AIS)
                 verdad = true_mmsi_by_detection(esc)
                 for modo, cfg in exp1.correlation_configs(config, exp1.CONFIG_AIS).items():
                     resultados = correlate(esc.detections, posiciones, esc.footprint, cfg)

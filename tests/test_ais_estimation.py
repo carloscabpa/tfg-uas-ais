@@ -176,10 +176,11 @@ def test_ida_y_vuelta_sin_ruido(seed):
     trae hacia delante (+ v·edad). Sin ruido deben coincidir; se usa una
     tolerancia de 1e-9 m por el redondeo de coma flotante de las dos operaciones.
     """
-    noiseless_config = replace(ScenarioConfig(), sigma_gps_m=0.0, sigma_sog_mps=0.0,
-                               sigma_cog_deg=0.0)
+    noiseless_config = replace(ScenarioConfig(), gps_noise_sigma_m=0.0, sog_noise_sigma_mps=0.0,
+                               cog_noise_sigma_deg=0.0)
     scenario = generate_scenario(noiseless_config, seed)
-    positions = estimate_positions(scenario.ais_messages, noiseless_config.t_image_utc, CONFIG)
+    positions = estimate_positions(scenario.ais_messages, noiseless_config.image_timestamp_utc,
+                                   CONFIG)
 
     vessel_by_mmsi = {vessel.mmsi: vessel for vessel in scenario.vessels if vessel.has_ais}
     assert {position.mmsi for position in positions} == set(vessel_by_mmsi)

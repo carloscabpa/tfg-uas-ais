@@ -40,8 +40,8 @@ SEMILLAS = tuple(range(50))
 MINIMO_M = 1e-6  # m, σ mínima donde la validación exige > 0
 METRICAS = ("acierto", "pareja_correcta", "pareja_equivocada", "discrepancia_correcta")
 
-SIN_RUIDO = replace(exp1.CONFIG_ESCENARIO, sigma_geo_m=MINIMO_M, sigma_gps_m=0.0,
-                    sigma_sog_mps=0.0, sigma_cog_deg=0.0)
+SIN_RUIDO = replace(exp1.CONFIG_ESCENARIO, sigma_geo_m=MINIMO_M, gps_noise_sigma_m=0.0,
+                    sog_noise_sigma_mps=0.0, cog_noise_sigma_deg=0.0)
 # nombre → (configuración del escenario, configuración de la estimación AIS).
 # Todas con retraso 0 (el valor por defecto de ais_delay_s).
 DIAGNOSTICOS = {
@@ -76,10 +76,11 @@ def wrong_pair_origins(config_escenario: ScenarioConfig, config_ais: AISConfig,
     for semilla in semillas:
         escenario = generate_scenario(config_escenario, semilla)
         posiciones = estimate_positions(escenario.ais_messages,
-                                        config_escenario.t_image_utc, config_ais)
+                                        config_escenario.image_timestamp_utc, config_ais)
         verdad = true_mmsi_by_detection(escenario)
         barco_por_mmsi = {b.mmsi: b for b in escenario.vessels if b.has_ais}
-        detectados = set(escenario.truth.values())  # vessel_id de los detectados
+        # vessel_id de los detectados.
+        detectados = set(escenario.true_vessel_id_by_detection.values())
 
         configs = exp1.correlation_configs(config_escenario, config_ais)
         for modo, config_correlacion in configs.items():

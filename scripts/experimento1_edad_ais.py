@@ -151,7 +151,7 @@ def run_scenario(
     diagnóstico pueda reutilizarla con otros valores.
     """
     escenario = generate_scenario(config_escenario, semilla)
-    posiciones = estimate_positions(escenario.ais_messages, config_escenario.t_image_utc,
+    posiciones = estimate_positions(escenario.ais_messages, config_escenario.image_timestamp_utc,
                                     config_ais)
     verdad = true_mmsi_by_detection(escenario)
 

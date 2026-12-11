@@ -52,9 +52,9 @@ class AISConfig:
     # Sin unidad: cuánto crece la duda (en metros) por cada metro que el barco
     # ha podido avanzar desde el último mensaje. Es la k de la ecuación de σAIS
     # de la memoria: σAIS = σGPS + k · SOG · edad. Un error de 3° en el rumbo
-    # (supuesto nuestro; es el mismo que simula el generador) desvía unos 5 cm
-    # por cada metro avanzado (0,05); se usa el doble para quedarse del lado
-    # prudente.
+    # (supuesto nuestro; es el mismo que simula el generador,
+    # ScenarioConfig.cog_noise_sigma_deg) desvía unos 5 cm por cada metro
+    # avanzado (0,05); se usa el doble para quedarse del lado prudente.
     drift_factor: float = 0.1
     # s, si la edad del mensaje supera este valor, el mensaje es obsoleto y su
     # pareja solo puede salir «ambigua». Un barco de clase A navegando emite cada

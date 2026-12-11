@@ -158,9 +158,9 @@ def test_falta_una_deteccion():
 # que hay detecciones de barcos con AIS y sin AIS (no depende de la semilla).
 TODOS_VISIBLES = replace(
     ScenarioConfig(),
-    footprint_width_m=ScenarioConfig().zone_width_m,
-    footprint_height_m=ScenarioConfig().zone_height_m,
-    p_detection=1.0,
+    footprint_east_extent_m=ScenarioConfig().zone_east_extent_m,
+    footprint_north_extent_m=ScenarioConfig().zone_north_extent_m,
+    detection_probability=1.0,
 )
 
 
@@ -170,7 +170,7 @@ def test_true_mmsi_by_detection():
     verdad = true_mmsi_by_detection(escenario)
     assert set(verdad) == {d.detection_id for d in escenario.detections}
     for det_id, mmsi in verdad.items():
-        assert mmsi == escenario.vessels[escenario.truth[det_id]].mmsi
+        assert mmsi == escenario.vessels[escenario.true_vessel_id_by_detection[det_id]].mmsi
     sin_ais = sum(1 for b in escenario.vessels if not b.has_ais)
     assert list(verdad.values()).count(None) == sin_ais > 0
 
@@ -181,7 +181,8 @@ def test_true_mmsi_by_detection():
 def evaluar(config, semilla):
     """Ejecuta la cadena completa en modo normalizado y devuelve el recuento."""
     escenario = generate_scenario(config, semilla)
-    posiciones = estimate_positions(escenario.ais_messages, config.t_image_utc, AISConfig())
+    posiciones = estimate_positions(escenario.ais_messages, config.image_timestamp_utc,
+                                    AISConfig())
     resultados = correlate(escenario.detections, posiciones, escenario.footprint,
                            CorrelationConfig())
     recuentos, n = count_detection_outcomes(resultados, true_mmsi_by_detection(escenario))
