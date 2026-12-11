@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 # Módulos que deben existir según la estructura definida en CLAUDE.md.
-MODULOS = [
+EXPECTED_MODULES = [
     "tfg_uas_ais",
     "tfg_uas_ais.ingest",
     "tfg_uas_ais.detection",
@@ -23,11 +23,11 @@ MODULOS = [
 ]
 
 
-@pytest.mark.parametrize("nombre", MODULOS)
-def test_modulo_importable(nombre):
+@pytest.mark.parametrize("module_name", EXPECTED_MODULES)
+def test_modulo_importable(module_name):
     """Cada módulo se importa sin errores y tiene un docstring que lo describe."""
-    modulo = importlib.import_module(nombre)
-    assert modulo.__doc__, f"{nombre} no tiene docstring"
+    module = importlib.import_module(module_name)
+    assert module.__doc__, f"{module_name} no tiene docstring"
 
 
 # --- Dependencias ----------------------------------------------------------------
@@ -35,38 +35,39 @@ def test_modulo_importable(nombre):
 # simulador (scenarios), porque con datos reales no hay simulador. Lo
 # compartido va en datamodel.py o kinematics.py.
 
-PAQUETES_SIN_SIMULADOR = [
+PACKAGES_WITHOUT_SIMULATOR = [
     "tfg_uas_ais.ais",
     "tfg_uas_ais.correlation",
     "tfg_uas_ais.georef",
 ]
 
 
-def modulos_importados(fichero: Path) -> set[str]:
+def find_imported_modules(file_path: Path) -> set[str]:
     """Nombres de todos los módulos que importa un fichero .py, leídos con ast.
 
     Para «import a.b» devuelve "a.b"; para «from a import b» devuelve "a" y
     "a.b", de modo que también se detecta «from tfg_uas_ais import scenarios».
     """
-    arbol = ast.parse(fichero.read_text(encoding="utf-8"))
-    nombres = set()
-    for nodo in ast.walk(arbol):  # recorre todos los nodos del árbol
-        if isinstance(nodo, ast.Import):
-            nombres.update(alias.name for alias in nodo.names)
-        elif isinstance(nodo, ast.ImportFrom):
-            modulo = nodo.module or ""  # None en «from . import x»
-            nombres.add(modulo)
-            nombres.update(f"{modulo}.{alias.name}" for alias in nodo.names)
-    return nombres
+    syntax_tree = ast.parse(file_path.read_text(encoding="utf-8"))
+    module_names = set()
+    for node in ast.walk(syntax_tree):  # recorre todos los nodos del árbol
+        if isinstance(node, ast.Import):
+            module_names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module_name = node.module or ""  # None en «from . import x»
+            module_names.add(module_name)
+            module_names.update(f"{module_name}.{alias.name}" for alias in node.names)
+    return module_names
 
 
-@pytest.mark.parametrize("nombre", PAQUETES_SIN_SIMULADOR)
-def test_nucleo_no_depende_de_scenarios(nombre):
+@pytest.mark.parametrize("package_name", PACKAGES_WITHOUT_SIMULATOR)
+def test_nucleo_no_depende_de_scenarios(package_name):
     """Ningún fichero del paquete importa el simulador (scenarios)."""
-    carpeta = Path(importlib.import_module(nombre).__file__).parent
-    ficheros = sorted(carpeta.glob("*.py"))
-    assert ficheros, f"no se han encontrado ficheros en {nombre}"
-    for fichero in ficheros:
-        for importado in modulos_importados(fichero):
-            assert "scenarios" not in importado.split("."), (
-                f"{fichero.name} importa {importado}: {nombre} no debe depender de scenarios/")
+    package_dir = Path(importlib.import_module(package_name).__file__).parent
+    python_files = sorted(package_dir.glob("*.py"))
+    assert python_files, f"no se han encontrado ficheros en {package_name}"
+    for file_path in python_files:
+        for imported_module in find_imported_modules(file_path):
+            assert "scenarios" not in imported_module.split("."), (
+                f"{file_path.name} importa {imported_module}: "
+                f"{package_name} no debe depender de scenarios/")

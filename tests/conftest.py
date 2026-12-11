@@ -11,5 +11,5 @@ igual que los scripts se importan entre ellos cuando se ejecutan.
 import sys
 from pathlib import Path
 
-CARPETA_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-sys.path.insert(0, str(CARPETA_SCRIPTS))
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))

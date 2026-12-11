@@ -164,8 +164,9 @@ def convert_predictions_to_coco(image_id, boxes_xyxy, confidences, category_id=V
     """Convierte las cajas de una imagen al formato de resultados de COCO.
 
     ``boxes_xyxy``: una fila ``[x1, y1, x2, y2]`` por caja (esquinas superior
-    izquierda e inferior derecha, como ``boxes.xyxy`` de Ultralytics).
-    COCO quiere ``[x, y, ancho, alto]``: ``ancho = x2 − x1``, ``alto = y2 − y1``.
+    izquierda e inferior derecha, como ``boxes.xyxy`` de Ultralytics); en el
+    código, ``left_px``, ``top_px``, ``right_px`` y ``bottom_px``. COCO quiere
+    ``[x, y, ancho, alto]``: ``ancho = right_px − left_px``, ``alto = bottom_px − top_px``.
 
     Devuelve una lista de diccionarios ``{image_id, category_id, bbox, score}``.
     """

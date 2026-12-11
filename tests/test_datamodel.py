@@ -200,9 +200,9 @@ def test_huella_dimension_no_valida(field_name, invalid_value):
         replace(FOOTPRINT, **{field_name: invalid_value})
 
 
-# Movido desde test_scenarios_generator.py (antes test_huella_contiene): prueba
-# Footprint.contains, que está en datamodel. Usa la huella de 160 × 90 m de la
-# configuración por defecto del generador, de donde venía el test.
+# Movido desde test_scenarios_generator.py: prueba Footprint.contains, que está
+# en datamodel. Usa la huella de 160 × 90 m de la configuración por defecto del
+# generador, de donde venía el test.
 @pytest.mark.parametrize("x_m, y_m, expected_inside", [
     (0.0, 0.0, True),      # centro
     (80.0, 45.0, True),    # esquina, en el borde
