@@ -115,6 +115,26 @@ def test_resultado_ordenado_por_mmsi():
     assert returned_mmsis == [224000001, 224000002, 224000003]
 
 
+def test_dos_barcos_con_el_mismo_mmsi_se_funden_en_uno():
+    """Caso límite conocido: dos barcos distintos con el mismo MMSI se funden en uno.
+
+    Los mensajes se agrupan por mmsi, así que solo queda una posición, la del
+    mensaje más reciente (barco B), y el barco A desaparece sin aviso. Se prueban
+    los dos órdenes de entrada para que el resultado no dependa de cuál llega antes.
+    """
+    # Los dos con el MMSI por defecto de make_message, parados (sog = 0, así que la
+    # posición no se extrapola) y a 500 m uno de otro, para que la posición diga de
+    # qué barco es. A emitió hace 20 s y B hace 5 s: el de B es el más reciente.
+    vessel_a_message = make_message(seconds_before_image=20.0, x_m=0.0)
+    vessel_b_message = make_message(seconds_before_image=5.0, x_m=500.0)
+    for messages in ([vessel_a_message, vessel_b_message],
+                     [vessel_b_message, vessel_a_message]):
+        positions = estimate_positions(messages, IMAGE_TIMESTAMP_UTC, CONFIG)
+        assert len(positions) == 1
+        assert positions[0].x_m == 500.0
+        assert positions[0].age_s == 5.0
+
+
 # --- Cálculo de cada posición ----------------------------------------------------
 
 
