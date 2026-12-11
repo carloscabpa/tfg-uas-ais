@@ -24,7 +24,8 @@ archivo = st.file_uploader("Sube una imagen", type=["jpg", "jpeg", "png"])
 
 if archivo is not None:
     imagen = Image.open(archivo)
-    # Misma configuración que scripts/detectar_barcos.py: solo la clase 8 de COCO ("boat"), en MPS.
+    # Solo la clase boat de COCO, en la GPU del Mac (MPS). El resto, con los valores por
+    # defecto de Ultralytics para predecir: confianza mínima 0,25 e imgsz 640 (default.yaml).
     resultado = modelo.predict(imagen, classes=[8], device="mps")[0]
 
     # plot() devuelve la imagen con las cajas dibujadas, con los colores en orden BGR (OpenCV).
