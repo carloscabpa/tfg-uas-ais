@@ -55,7 +55,7 @@ def test_run_inference_asigna_image_id_por_nombre_y_no_por_orden():
         }
     )
     predictions = linea_base_yolo.run_inference(
-        model, image_paths, image_id_by_file_name, BOAT_CLASS_INDEX, 640, 0.001, 300, "mps"
+        model, image_paths, image_id_by_file_name, BOAT_CLASS_INDEX, 640, 0.001, 0.5, 300, "mps"
     )
     assert [(prediction["image_id"], prediction["bbox"]) for prediction in predictions] == [
         (20, [0.0, 0.0, 5.0, 5.0]),
@@ -73,7 +73,8 @@ def test_run_inference_llama_al_modelo_una_vez_por_imagen_con_una_sola_ruta():
     )
     image_paths = [Path("val/a.jpg"), Path("val/b.jpg")]
     linea_base_yolo.run_inference(
-        model, image_paths, {"a.jpg": 10, "b.jpg": 20}, BOAT_CLASS_INDEX, 1280, 0.001, 300, "mps"
+        model, image_paths, {"a.jpg": 10, "b.jpg": 20}, BOAT_CLASS_INDEX, 1280, 0.001, 0.5,
+        300, "mps"
     )
     assert [predict_call["source"] for predict_call in model.predict_calls] == [
         "val/a.jpg",
@@ -83,6 +84,7 @@ def test_run_inference_llama_al_modelo_una_vez_por_imagen_con_una_sola_ruta():
         "source": "val/a.jpg",
         "imgsz": 1280,
         "conf": 0.001,
+        "iou": 0.5,
         "max_det": 300,
         "classes": [BOAT_CLASS_INDEX],
         "device": "mps",
@@ -94,7 +96,7 @@ def test_run_inference_llama_al_modelo_una_vez_por_imagen_con_una_sola_ruta():
 def test_run_inference_imagen_sin_cajas_no_aporta_predicciones():
     model = FakeModel({"val/a.jpg": [make_fake_yolo_result("val/a.jpg", [], [])]})
     predictions = linea_base_yolo.run_inference(
-        model, [Path("val/a.jpg")], {"a.jpg": 10}, BOAT_CLASS_INDEX, 640, 0.001, 300, "mps"
+        model, [Path("val/a.jpg")], {"a.jpg": 10}, BOAT_CLASS_INDEX, 640, 0.001, 0.5, 300, "mps"
     )
     assert predictions == []
 
@@ -103,7 +105,8 @@ def test_run_inference_falla_si_la_imagen_no_esta_en_la_verdad():
     model = FakeModel({"val/x.jpg": [make_fake_yolo_result("val/x.jpg", [[0, 0, 1, 1]], [0.5])]})
     with pytest.raises(ValueError, match="no está en la verdad"):
         linea_base_yolo.run_inference(
-            model, [Path("val/x.jpg")], {"a.jpg": 10}, BOAT_CLASS_INDEX, 640, 0.001, 300, "mps"
+            model, [Path("val/x.jpg")], {"a.jpg": 10}, BOAT_CLASS_INDEX, 640, 0.001, 0.5, 300,
+            "mps"
         )
 
 
@@ -111,5 +114,6 @@ def test_run_inference_falla_si_el_modelo_no_devuelve_un_resultado():
     model = FakeModel({"val/a.jpg": []})
     with pytest.raises(ValueError, match="se esperaba un resultado"):
         linea_base_yolo.run_inference(
-            model, [Path("val/a.jpg")], {"a.jpg": 10}, BOAT_CLASS_INDEX, 640, 0.001, 300, "mps"
+            model, [Path("val/a.jpg")], {"a.jpg": 10}, BOAT_CLASS_INDEX, 640, 0.001, 0.5, 300,
+            "mps"
         )

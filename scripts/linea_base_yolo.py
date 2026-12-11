@@ -57,6 +57,13 @@ DEFAULT_IMGSZ = 640
 CONFIDENCE_THRESHOLD = 0.001
 # Máximo de detecciones por imagen (valor por defecto de Ultralytics, default.yaml).
 MAX_DETECTIONS_PER_IMAGE = 300
+# Umbral de solapamiento (IoU) de la supresión de no máximos (NMS): si dos cajas se
+# solapan más que esto, solo se queda la de mayor confianza. 0,5 es el valor que usa
+# Ultralytics al predecir si no se le indica (PREDICT_IOU; al validar usa 0,7). Se
+# pasa de forma explícita para que quede escrito y guardado en metricas.json. Con la
+# versión instalada (8.4.208), yolo26n.pt usa su salida de varias cajas por objeto,
+# que necesita NMS, así que este valor sí cambia el resultado (comprobado el 11/12).
+NMS_IOU_THRESHOLD = 0.5
 DEVICE = "mps"  # GPU de Apple
 # Cada 100 imágenes se imprime cuánto lleva; con 1.547 imágenes, unas 15 líneas
 # (decisión nuestra).
@@ -70,6 +77,7 @@ def run_inference(
     class_index,
     imgsz,
     confidence_threshold,
+    nms_iou_threshold,
     max_detections,
     device,
 ):
@@ -91,6 +99,7 @@ def run_inference(
             source=str(image_path),
             imgsz=imgsz,
             conf=confidence_threshold,
+            iou=nms_iou_threshold,
             max_det=max_detections,
             classes=[class_index],
             device=device,
@@ -152,6 +161,7 @@ def main():
         class_index,
         imgsz,
         CONFIDENCE_THRESHOLD,
+        NMS_IOU_THRESHOLD,
         MAX_DETECTIONS_PER_IMAGE,
         DEVICE,
     )
@@ -171,6 +181,7 @@ def main():
             "id_clase_modelo": class_index,
             "imgsz": imgsz,
             "conf": CONFIDENCE_THRESHOLD,
+            "iou": NMS_IOU_THRESHOLD,
             "max_det": MAX_DETECTIONS_PER_IMAGE,
             "device": DEVICE,
             "verdad": str(GROUND_TRUTH_PATH),
