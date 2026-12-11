@@ -13,9 +13,11 @@ from ultralytics import YOLO
 from tfg_uas_ais.detection.coco_eval import find_class_index
 from tfg_uas_ais.detection.model_file import MODEL_CLASS_NAME, MODEL_PATH, require_model_file
 
+DEVICE = "mps"  # GPU del Mac (Apple Silicon)
+
 
 @st.cache_resource
-def cargar_modelo():
+def load_model():
     """Carga YOLO una sola vez; Streamlit reutiliza el mismo objeto en cada reejecución del script."""
     return YOLO(str(MODEL_PATH))
 
@@ -31,21 +33,22 @@ except FileNotFoundError as missing_file_error:
     st.error(str(missing_file_error))
     st.stop()
 
-modelo = cargar_modelo()
-# Posición de la clase de barco en la lista de clases del modelo. Se busca por
-# su nombre porque esa posición cambia si se afina el modelo con otras clases.
-class_index = find_class_index(modelo.names, MODEL_CLASS_NAME)
+model = load_model()
+# Número de la clase de barco en el modelo (model.names guarda número → nombre).
+# Se busca por su nombre porque ese número cambia si se afina el modelo con otras clases.
+class_index = find_class_index(model.names, MODEL_CLASS_NAME)
 
-archivo = st.file_uploader("Sube una imagen", type=["jpg", "jpeg", "png"])
+uploaded_file = st.file_uploader("Sube una imagen", type=["jpg", "jpeg", "png"])
 
-if archivo is not None:
-    imagen = Image.open(archivo)
+if uploaded_file is not None:
+    image = Image.open(uploaded_file)
     # Solo la clase boat de COCO, en la GPU del Mac (MPS). El resto, con los valores por
     # defecto de Ultralytics para predecir: confianza mínima 0,25 e imgsz 640 (default.yaml).
-    resultado = modelo.predict(imagen, classes=[class_index], device="mps")[0]
+    yolo_result = model.predict(image, classes=[class_index], device=DEVICE)[0]
 
     # plot() devuelve la imagen con las cajas dibujadas, con los colores en orden BGR (OpenCV).
-    st.image(resultado.plot(), channels="BGR")
-    st.write(f"Embarcaciones detectadas: {len(resultado.boxes)}")
-    for confianza in resultado.boxes.conf.tolist():
-        st.write(f"- confianza {confianza:.2f}")
+    st.image(yolo_result.plot(), channels="BGR")
+    st.write(f"Embarcaciones detectadas: {len(yolo_result.boxes)}")
+    for confidence in yolo_result.boxes.conf.tolist():
+        # Dos decimales: suficiente para leer la confianza.
+        st.write(f"- confianza {confidence:.2f}")
