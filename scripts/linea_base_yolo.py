@@ -35,16 +35,16 @@ from tfg_uas_ais.detection.coco_eval import (
     predicciones_a_coco,
     recall_por_subcategoria,
 )
+from tfg_uas_ais.detection.model_file import MODEL_CLASS_NAME, MODEL_PATH, require_model_file
 
 # --- Configuración (rutas relativas a la raíz del repo) ---
-# Ruta explícita: si el fichero no existiera, YOLO("yolo26n.pt") lo descargaría.
-RUTA_MODELO = Path("models/yolo26n.pt")
+# La ruta de los pesos (MODEL_PATH) y la clase que se toma como «embarcación»
+# (MODEL_CLASS_NAME) vienen de detection/model_file.py, compartidas con la app.
 CARPETA_DATASET = Path("data/SeaDronesSee_v2/Compressed Version")
 RUTA_VERDAD = CARPETA_DATASET / "annotations" / "instances_val.json"
 CARPETA_IMAGENES = CARPETA_DATASET / "images" / "val"
 CARPETA_SALIDA = Path("runs/linea_base_yolo")
 
-CLASE_MODELO = "boat"  # clase de COCO que se toma como «embarcación»
 IMGSZ_POR_DEFECTO = 640  # lado largo de la imagen que ve la red (línea base)
 CONF = 0.001  # umbral de confianza bajo: lo habitual para calcular la mAP
 MAX_DET = 300  # máximo de detecciones por imagen (valor por defecto de Ultralytics)
@@ -101,16 +101,15 @@ def main():
     # importar este script sin cargar PyTorch.
     from ultralytics import YOLO
 
-    if not RUTA_MODELO.exists():
-        raise FileNotFoundError(f"No existe {RUTA_MODELO}: descárgalo a mano (no se descarga solo)")
+    require_model_file(MODEL_PATH)
 
     verdad_original = json.loads(RUTA_VERDAD.read_text(encoding="utf-8"))
     verdad, n_areas_calculadas = fusionar_embarcaciones(verdad_original)
     id_por_nombre = ids_por_nombre(verdad)
     rutas = [CARPETA_IMAGENES / imagen["file_name"] for imagen in verdad["images"]]
 
-    modelo = YOLO(str(RUTA_MODELO))
-    id_clase = indice_de_clase(modelo.names, CLASE_MODELO)
+    modelo = YOLO(str(MODEL_PATH))
+    id_clase = indice_de_clase(modelo.names, MODEL_CLASS_NAME)
 
     print(f"Inferencia: {len(rutas)} imágenes, imgsz={imgsz}, conf={CONF}, device={DEVICE}")
     inicio = time.perf_counter()
@@ -126,8 +125,8 @@ def main():
     (carpeta / "predicciones.json").write_text(json.dumps(predicciones), encoding="utf-8")
     salida = {
         "configuracion": {
-            "modelo": str(RUTA_MODELO),
-            "clase_modelo": CLASE_MODELO,
+            "modelo": str(MODEL_PATH),
+            "clase_modelo": MODEL_CLASS_NAME,
             "id_clase_modelo": id_clase,
             "imgsz": imgsz,
             "conf": CONF,
