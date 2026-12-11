@@ -21,10 +21,11 @@ def run_experiment1_rows():
     rows = []
     for n_vessels in VESSEL_COUNTS:
         for ais_delay_s in AIS_DELAYS_S:
-            scenario_config = replace(experiment1.CONFIG_ESCENARIO, n_vessels=n_vessels,
+            scenario_config = replace(experiment1.SCENARIO_CONFIG, n_vessels=n_vessels,
                                       ais_delay_s=ais_delay_s)
             for seed in SEEDS:
-                rows.extend(experiment1.run_scenario(scenario_config, experiment1.CONFIG_AIS, seed))
+                rows.extend(experiment1.run_scenario(scenario_config, experiment1.AIS_CONFIG,
+                                                     seed))
     return rows
 
 

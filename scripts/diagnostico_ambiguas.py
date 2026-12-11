@@ -3,8 +3,8 @@
 # Autor: Carlos · Licencia: AGPL-3.0
 """Diagnóstico de las ambiguas del experimento 1: ¿por qué salen ambiguas?
 
-Reproduce la cadena de ``experimento1_edad_ais.run_scenario`` (mismas
-configuraciones y semillas) con retrasos de 0, 30 y 60 s, pero conserva los
+Reproduce el núcleo simulado del experimento 1 (``experimento1_edad_ais.run_scenario``,
+mismas configuraciones y semillas) con retrasos de 0, 30 y 60 s, pero conserva los
 ``CorrelationResult`` para analizar cada ambigua: motivos (A = alternativa
 cercana, B = cerca de la barrera, O = AIS obsoleto), tipo de alternativa,
 si es correcta, si el barco lleva AIS, y clase y edad del AIS propuesto.
@@ -26,7 +26,7 @@ from pathlib import Path
 
 # Script hermano en scripts/: Python añade la carpeta del script ejecutado a
 # las rutas de búsqueda, así que se importa directamente.
-import experimento1_edad_ais as exp1
+import experimento1_edad_ais as experiment1
 
 from tfg_uas_ais.ais.estimation import estimate_positions
 from tfg_uas_ais.correlation.correlate import (
@@ -35,35 +35,41 @@ from tfg_uas_ais.evaluation.outcomes import (
     build_true_mmsi_by_detection, count_detection_outcomes)
 from tfg_uas_ais.scenarios.generator import generate_scenario
 
-RETRASOS = (0.0, 30.0, 60.0)
-SALIDA = Path("runs/experimento1_diagnostico")
-CORTO = {NOTE_CLOSE_ALTERNATIVE: "A", NOTE_NEAR_GATE: "B", NOTE_STALE_AIS: "O"}
-COMBINACIONES = ("A", "B", "O", "A+B", "A+O", "B+O", "A+B+O")
-DELTA = exp1.CONFIG_CORRELACION.ambiguity_margin
+# Tres momentos del experimento 1: mensajes recientes (0 s), a mitad de camino
+# (30 s) y el umbral de obsoleto (60 s). Con 0 y 30 s ningún mensaje es obsoleto;
+# con 60 s, en la práctica, lo son todos (decisión nuestra).
+AIS_DELAYS_S = (0.0, 30.0, 60.0)
+OUTPUT_DIR = Path("runs/experimento1_diagnostico")
+REASON_LETTER_BY_NOTE = {NOTE_CLOSE_ALTERNATIVE: "A", NOTE_NEAR_GATE: "B", NOTE_STALE_AIS: "O"}
+REASON_COMBINATIONS = ("A", "B", "O", "A+B", "A+O", "B+O", "A+B+O")
+AMBIGUITY_MARGIN = experiment1.CORRELATION_CONFIG.ambiguity_margin  # δ de la memoria
 
 
-def pct(k, n):
-    """Porcentaje de ``k`` sobre ``n``, redondeado a 1 decimal; NaN si ``n`` es 0."""
-    return round(100.0 * k / n, 1) if n else float("nan")
+def round_percentage(count, total):
+    """Porcentaje de ``count`` sobre ``total``, redondeado a 1 decimal; NaN si ``total`` es 0.
+
+    Redondeos para que las tablas se lean; los cálculos usan el valor sin redondear.
+    """
+    return round(100.0 * count / total, 1) if total else float("nan")
 
 
-def leer(ruta):
+def read_csv_rows(path):
     """Lee un CSV y devuelve sus filas como diccionarios (columna → texto)."""
-    with open(ruta, encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+    with open(path, encoding="utf-8") as csv_file:
+        return list(csv.DictReader(csv_file))
 
 
-def imprimir(titulo, filas):
+def print_table(title, rows):
     """Imprime una tabla con columnas separadas por tabuladores y la cabecera primero."""
-    print(f"\n=== {titulo} ===")
-    columnas = list(filas[0])
-    print("\t".join(columnas))
-    for f in filas:
-        print("\t".join(str(f[c]) for c in columnas))
+    print(f"\n=== {title} ===")
+    columns = list(rows[0])
+    print("\t".join(columns))
+    for row in rows:
+        print("\t".join(str(row[column]) for column in columns))
 
 
 # --- 1. Ejecución y detalle por ambigua -------------------------------------------
-def run_ambiguous_details(n_barcos, retrasos, semillas):
+def run_ambiguous_details(vessel_counts, ais_delays_s, seeds):
     """Repite el experimento 1 y devuelve el detalle de cada ambigua y los recuentos por escenario.
 
     Para cada densidad, retraso y semilla genera el escenario, estima las
@@ -71,70 +77,98 @@ def run_ambiguous_details(n_barcos, retrasos, semillas):
     configuraciones que ``experimento1_edad_ais.run_scenario``.
 
     Devuelve dos listas de filas:
-    - ``detalle``: una fila por cada resultado «ambigua» (motivos, tipo de
-      alternativa, si es correcta, clase y edad del AIS…);
-    - ``por_escenario``: el número de detecciones y los seis casos de cada
+    - ``ambiguous_detail_rows``: una fila por cada resultado «ambigua» (motivos,
+      tipo de alternativa, si es correcta, clase y edad del AIS…);
+    - ``scenario_rows``: el número de detecciones y los seis casos de cada
       (densidad, retraso, semilla, modo), para comprobarlos con el experimento 1.
     """
-    detalle = []          # una fila por ambigua
-    por_escenario = []    # recuentos por (n, retraso, semilla, modo) para verificar
-    for n_vessels in n_barcos:
-        for retraso in retrasos:
-            config = replace(exp1.CONFIG_ESCENARIO, n_vessels=n_vessels, ais_delay_s=retraso)
-            for semilla in semillas:
-                esc = generate_scenario(config, semilla)
-                posiciones = estimate_positions(esc.ais_messages, config.image_timestamp_utc,
-                                                exp1.CONFIG_AIS)
-                verdad = build_true_mmsi_by_detection(esc)
-                for modo, cfg in exp1.correlation_configs(config, exp1.CONFIG_AIS).items():
-                    resultados = correlate(esc.detections, posiciones, esc.footprint, cfg)
-                    recuentos, n_det = count_detection_outcomes(resultados, verdad)
-                    por_escenario.append({"n_vessels": n_vessels, "retraso_s": retraso,
-                                          "semilla": semilla, "modo": modo,
-                                          "n_detecciones": n_det, **recuentos})
-                    for r in resultados:
-                        if r.category != "ambigua":
+    ambiguous_detail_rows = []  # una fila por ambigua
+    scenario_rows = []          # recuentos por (densidad, retraso, semilla, modo) para verificar
+    for n_vessels in vessel_counts:
+        for ais_delay_s in ais_delays_s:
+            scenario_config = replace(experiment1.SCENARIO_CONFIG, n_vessels=n_vessels,
+                                      ais_delay_s=ais_delay_s)
+            for seed in seeds:
+                scenario = generate_scenario(scenario_config, seed)
+                ais_positions = estimate_positions(scenario.ais_messages,
+                                                   scenario_config.image_timestamp_utc,
+                                                   experiment1.AIS_CONFIG)
+                true_mmsi_by_detection = build_true_mmsi_by_detection(scenario)
+                correlation_config_by_mode = experiment1.build_correlation_config_by_mode(
+                    scenario_config, experiment1.AIS_CONFIG)
+                for mode, correlation_config in correlation_config_by_mode.items():
+                    results = correlate(scenario.detections, ais_positions, scenario.footprint,
+                                        correlation_config)
+                    outcome_counts, n_detections = count_detection_outcomes(
+                        results, true_mmsi_by_detection)
+                    scenario_rows.append({"n_vessels": n_vessels, "retraso_s": ais_delay_s,
+                                          "semilla": seed, "modo": mode,
+                                          "n_detecciones": n_detections, **outcome_counts})
+                    for result in results:
+                        if result.category != "ambigua":
                             continue
-                        notas = r.note.split(NOTE_SEPARATOR)
-                        motivos = "+".join(sorted(CORTO[x] for x in notas))
-                        c1 = r.normalized_cost
-                        # Alternativas cercanas a partir de candidates (ya filtrados por k_gate).
-                        alt_ais = [c for c in r.candidates
-                                   if c.ais is not None and c.normalized_cost - c1 < DELTA]
-                        alt_det = [c for c in r.candidates
-                                   if c.detection is not None and c.normalized_cost - c1 < DELTA]
-                        tiene_alt = bool(alt_ais or alt_det)
-                        assert tiene_alt == (NOTE_CLOSE_ALTERNATIVE in notas), (
+                        notes = result.note.split(NOTE_SEPARATOR)
+                        reason_letters = "+".join(sorted(REASON_LETTER_BY_NOTE[note]
+                                                         for note in notes))
+                        pair_cost = result.normalized_cost  # c₁ de la memoria
+                        # Alternativas cercanas a partir de candidates (ya filtrados por
+                        # max_pair_cost).
+                        close_alternative_ais = [
+                            candidate for candidate in result.candidates
+                            if candidate.ais is not None
+                            and candidate.normalized_cost - pair_cost < AMBIGUITY_MARGIN]
+                        close_alternative_detections = [
+                            candidate for candidate in result.candidates
+                            if candidate.detection is not None
+                            and candidate.normalized_cost - pair_cost < AMBIGUITY_MARGIN]
+                        has_close_alternative = bool(close_alternative_ais
+                                                     or close_alternative_detections)
+                        # Si fallara, el script estaría contando las alternativas de
+                        # otra manera que la correlación.
+                        assert has_close_alternative == (NOTE_CLOSE_ALTERNATIVE in notes), (
                             "alternativa no cuadra")
-                        if alt_ais and alt_det:
-                            tipo_alt = "ambas"
-                        elif alt_ais:
-                            tipo_alt = "otro_AIS"
-                        elif alt_det:
-                            tipo_alt = "otra_deteccion"
+                        if close_alternative_ais and close_alternative_detections:
+                            alternative_type = "ambas"
+                        elif close_alternative_ais:
+                            alternative_type = "otro_AIS"
+                        elif close_alternative_detections:
+                            alternative_type = "otra_deteccion"
                         else:
-                            tipo_alt = ""
-                        c2_min = min((c.normalized_cost for c in alt_ais + alt_det), default=None)
-                        mmsi_real = verdad[r.detection.detection_id]
-                        detalle.append({
-                            "n_vessels": n_vessels, "retraso_s": retraso, "semilla": semilla,
-                            "modo": modo, "det_id": r.detection.detection_id, "mmsi_propuesto": r.ais.mmsi,
-                            "motivos": motivos, "tipo_alternativa": tipo_alt,
-                            "c1": round(c1, 4),
-                            "c2_min_alternativa": None if c2_min is None else round(c2_min, 4),
-                            "alternativa_mas_barata": c2_min is not None and c2_min < c1,
-                            "correcta": r.ais.mmsi == mmsi_real,
-                            "barco_con_ais": mmsi_real is not None,
-                            "mmsi_real_entre_alternativas":
-                                mmsi_real is not None and any(c.ais.mmsi == mmsi_real for c in alt_ais),
-                            "clase_ais": r.ais.ais_class, "edad_s": round(r.ais.age_s, 3),
-                            "stale": r.ais.is_stale,
+                            alternative_type = ""
+                        min_alternative_cost = min(
+                            (candidate.normalized_cost for candidate
+                             in close_alternative_ais + close_alternative_detections),
+                            default=None)
+                        true_mmsi = true_mmsi_by_detection[result.detection.detection_id]
+                        # Redondeos para que las tablas se lean (costes con 4 decimales y
+                        # edad con 3, milisegundos); los cálculos usan el valor sin
+                        # redondear, salvo las edades de las tablas, que parten de esta
+                        # edad redondeada al milisegundo.
+                        ambiguous_detail_rows.append({
+                            "n_vessels": n_vessels, "retraso_s": ais_delay_s, "semilla": seed,
+                            "modo": mode, "det_id": result.detection.detection_id,
+                            "mmsi_propuesto": result.ais.mmsi,
+                            "motivos": reason_letters, "tipo_alternativa": alternative_type,
+                            "c1": round(pair_cost, 4),
+                            "c2_min_alternativa": (None if min_alternative_cost is None
+                                                   else round(min_alternative_cost, 4)),
+                            "alternativa_mas_barata": (min_alternative_cost is not None
+                                                       and min_alternative_cost < pair_cost),
+                            "correcta": result.ais.mmsi == true_mmsi,
+                            "barco_con_ais": true_mmsi is not None,
+                            "mmsi_real_entre_alternativas": (
+                                true_mmsi is not None
+                                and any(candidate.ais.mmsi == true_mmsi
+                                        for candidate in close_alternative_ais)),
+                            "clase_ais": result.ais.ais_class,
+                            "edad_s": round(result.ais.age_s, 3),
+                            "stale": result.ais.is_stale,
                         })
-    return detalle, por_escenario
+    return ambiguous_detail_rows, scenario_rows
 
 
 # --- 2. Verificación frente a resultados.csv y resumen.csv --------------------------
-def verify_against_experiment1(detalle, por_escenario, claves):
+def verify_against_experiment1(ambiguous_detail_rows, scenario_rows, group_keys):
     """Comprueba que el diagnóstico cuenta lo mismo que el experimento 1.
 
     Lee ``runs/experimento1/resultados.csv`` y ``resumen.csv`` (hay que haber
@@ -143,131 +177,189 @@ def verify_against_experiment1(detalle, por_escenario, claves):
     por escenario. Devuelve una fila por grupo; la columna ``coincide`` resume
     si todo cuadra.
     """
-    ref_res = leer("runs/experimento1/resultados.csv")
-    ref_sum = leer("runs/experimento1/resumen.csv")
-    verif = []
-    for n, d, m in claves:
-        mias = [f for f in por_escenario if (f["n_vessels"], f["retraso_s"], f["modo"]) == (n, d, m)]
-        suyas = [f for f in ref_res
-                 if (int(f["n_vessels"]), float(f["retraso_s"]), f["modo"]) == (n, d, m)]
-        tot_mio = sum(f["ambigua_correcta"] + f["ambigua_incorrecta"] for f in mias)
-        tot_ref = sum(int(f["ambigua_correcta"]) + int(f["ambigua_incorrecta"]) for f in suyas)
+    results_csv_rows = read_csv_rows("runs/experimento1/resultados.csv")
+    summary_csv_rows = read_csv_rows("runs/experimento1/resumen.csv")
+    verification_rows = []
+    for n_vessels, ais_delay_s, mode in group_keys:
+        group_key = (n_vessels, ais_delay_s, mode)
+        rerun_rows = [row for row in scenario_rows
+                      if (row["n_vessels"], row["retraso_s"], row["modo"]) == group_key]
+        reference_rows = [row for row in results_csv_rows
+                          if (int(row["n_vessels"]), float(row["retraso_s"]), row["modo"])
+                          == group_key]
+        rerun_ambiguous_total = sum(row["ambigua_correcta"] + row["ambigua_incorrecta"]
+                                    for row in rerun_rows)
+        reference_ambiguous_total = sum(
+            int(row["ambigua_correcta"]) + int(row["ambigua_incorrecta"])
+            for row in reference_rows)
         # Coincidencia semilla a semilla de los seis casos.
-        ref_por_semilla = {int(f["semilla"]): f for f in suyas}
-        iguales = all(
-            all(f[c] == int(ref_por_semilla[f["semilla"]][c])
-                for c in exp1.OUTCOMES + ("n_detecciones",))
-            for f in mias)
-        tot_detalle = sum(1 for x in detalle if (x["n_vessels"], x["retraso_s"], x["modo"]) == (n, d, m))
+        reference_row_by_seed = {int(row["semilla"]): row for row in reference_rows}
+        outcomes_match_by_seed = all(
+            all(row[column] == int(reference_row_by_seed[row["semilla"]][column])
+                for column in experiment1.OUTCOMES + ("n_detecciones",))
+            for row in rerun_rows)
+        n_ambiguous_in_detail = sum(
+            1 for detail_row in ambiguous_detail_rows
+            if (detail_row["n_vessels"], detail_row["retraso_s"], detail_row["modo"]) == group_key)
         # Media por escenario (como resumen.csv): ambigua = correcta + incorrecta.
-        con_det = [f for f in mias if f["n_detecciones"] > 0]
-        media_mia = statistics.mean(
-            100 * (f["ambigua_correcta"] + f["ambigua_incorrecta"]) / f["n_detecciones"]
-            for f in con_det)
-        linea = next(f for f in ref_sum
-                     if (int(f["n_vessels"]), float(f["retraso_s"]), f["modo"]) == (n, d, m))
-        media_ref = (float(linea["ambigua_correcta_media_pct"])
-                     + float(linea["ambigua_incorrecta_media_pct"]))
-        verif.append({"n_vessels": n, "modo": m, "retraso_s": d,
-                      "ambiguas_rerun": tot_mio, "ambiguas_resultados_csv": tot_ref,
-                      "ambiguas_en_detalle": tot_detalle,
-                      "seis_casos_iguales_por_semilla": iguales,
-                      "media_pct_rerun": round(media_mia, 4),
-                      "media_pct_resumen_csv": round(media_ref, 4),
-                      "coincide": tot_mio == tot_ref == tot_detalle and iguales
-                                  and abs(media_mia - media_ref) < 1e-9})
-    return verif
+        rerun_rows_with_detections = [row for row in rerun_rows if row["n_detecciones"] > 0]
+        mean_pct_rerun = statistics.mean(
+            100 * (row["ambigua_correcta"] + row["ambigua_incorrecta"]) / row["n_detecciones"]
+            for row in rerun_rows_with_detections)
+        reference_summary_row = next(
+            row for row in summary_csv_rows
+            if (int(row["n_vessels"]), float(row["retraso_s"]), row["modo"]) == group_key)
+        mean_pct_reference = (float(reference_summary_row["ambigua_correcta_media_pct"])
+                              + float(reference_summary_row["ambigua_incorrecta_media_pct"]))
+        # Redondeos para que las tablas se lean (medias con 4 decimales); los cálculos
+        # usan el valor sin redondear. 1e-9: tolerancia para comparar dos medias
+        # calculadas por caminos distintos: solo absorbe errores de redondeo de la
+        # coma flotante.
+        verification_rows.append({
+            "n_vessels": n_vessels, "modo": mode, "retraso_s": ais_delay_s,
+            "ambiguas_rerun": rerun_ambiguous_total,
+            "ambiguas_resultados_csv": reference_ambiguous_total,
+            "ambiguas_en_detalle": n_ambiguous_in_detail,
+            "seis_casos_iguales_por_semilla": outcomes_match_by_seed,
+            "media_pct_rerun": round(mean_pct_rerun, 4),
+            "media_pct_resumen_csv": round(mean_pct_reference, 4),
+            "coincide": (rerun_ambiguous_total == reference_ambiguous_total
+                         == n_ambiguous_in_detail
+                         and outcomes_match_by_seed
+                         and abs(mean_pct_rerun - mean_pct_reference) < 1e-9),
+        })
+    return verification_rows
 
 
 # --- 3. Tablas ----------------------------------------------------------------------
-def build_tables(detalle, por_escenario, claves):
+def build_tables(ambiguous_detail_rows, scenario_rows, group_keys):
     """Construye las tres tablas del diagnóstico a partir del detalle de las ambiguas.
 
-    Devuelve ``(motivos_tab, desglose_tab, cruce_tab)``: el porcentaje de cada
-    combinación de motivos, el desglose por tipo de alternativa, acierto, AIS,
-    clase y edad, y el cruce por combinación de motivos.
+    Devuelve ``(reason_table, breakdown_table, cross_table)``: el porcentaje de
+    cada combinación de motivos, el desglose por tipo de alternativa, acierto,
+    AIS, clase y edad, y el cruce por combinación de motivos.
     """
-    motivos_tab, desglose_tab, cruce_tab = [], [], []
-    for n, d, m in claves:
-        filas = [f for f in por_escenario if (f["n_vessels"], f["retraso_s"], f["modo"]) == (n, d, m)]
-        amb = [x for x in detalle if (x["n_vessels"], x["retraso_s"], x["modo"]) == (n, d, m)]
-        n_det = sum(f["n_detecciones"] for f in filas)
-        k = len(amb)
-        cuenta = Counter(x["motivos"] for x in amb)
-        base = {"n_vessels": n, "modo": m, "retraso_s": d, "detecciones": n_det,
-                "ambiguas": k, "pct_ambiguas_sobre_det": pct(k, n_det)}
+    reason_table, breakdown_table, cross_table = [], [], []
+    for n_vessels, ais_delay_s, mode in group_keys:
+        group_key = (n_vessels, ais_delay_s, mode)
+        group_scenario_rows = [row for row in scenario_rows
+                               if (row["n_vessels"], row["retraso_s"], row["modo"]) == group_key]
+        group_ambiguous_rows = [row for row in ambiguous_detail_rows
+                                if (row["n_vessels"], row["retraso_s"], row["modo"]) == group_key]
+        n_detections = sum(row["n_detecciones"] for row in group_scenario_rows)
+        n_ambiguous = len(group_ambiguous_rows)
+        count_by_reasons = Counter(row["motivos"] for row in group_ambiguous_rows)
+        common_columns = {"n_vessels": n_vessels, "modo": mode, "retraso_s": ais_delay_s,
+                          "detecciones": n_detections, "ambiguas": n_ambiguous,
+                          "pct_ambiguas_sobre_det": round_percentage(n_ambiguous, n_detections)}
 
-        fila_m = dict(base)
-        for comb in COMBINACIONES:
-            fila_m[f"solo_{comb}_pct"] = pct(cuenta[comb], k)
-        for letra in "ABO":
-            fila_m[f"al_menos_{letra}_pct"] = pct(sum(1 for x in amb if letra in x["motivos"]), k)
-        motivos_tab.append(fila_m)
+        reason_row = dict(common_columns)
+        for combination in REASON_COMBINATIONS:
+            reason_row[f"solo_{combination}_pct"] = round_percentage(
+                count_by_reasons[combination], n_ambiguous)
+        for letter in "ABO":
+            reason_row[f"al_menos_{letter}_pct"] = round_percentage(
+                sum(1 for row in group_ambiguous_rows if letter in row["motivos"]), n_ambiguous)
+        reason_table.append(reason_row)
 
-        con_alt = [x for x in amb if x["tipo_alternativa"]]
-        edades = [x["edad_s"] for x in amb]
-        fila_d = dict(base)
-        fila_d.update({
-            "con_alternativa": len(con_alt),
-            "alt_otro_AIS_pct": pct(sum(x["tipo_alternativa"] == "otro_AIS" for x in con_alt), len(con_alt)),
-            "alt_otra_det_pct": pct(sum(x["tipo_alternativa"] == "otra_deteccion" for x in con_alt), len(con_alt)),
-            "alt_ambas_pct": pct(sum(x["tipo_alternativa"] == "ambas" for x in con_alt), len(con_alt)),
-            "alt_mas_barata_pct": pct(sum(x["alternativa_mas_barata"] for x in con_alt), len(con_alt)),
-            "correctas_pct": pct(sum(x["correcta"] for x in amb), k),
-            "incorrectas_pct": pct(sum(not x["correcta"] for x in amb), k),
-            "barco_con_ais_pct": pct(sum(x["barco_con_ais"] for x in amb), k),
-            "barco_sin_ais_pct": pct(sum(not x["barco_con_ais"] for x in amb), k),
-            "clase_A_pct": pct(sum(x["clase_ais"] == "A" for x in amb), k),
-            "clase_B_pct": pct(sum(x["clase_ais"] == "B" for x in amb), k),
-            "edad_mediana_s": round(statistics.median(edades), 1) if edades else None,
-            "edad_min_s": round(min(edades), 1) if edades else None,
-            "edad_max_s": round(max(edades), 1) if edades else None,
+        rows_with_alternative = [row for row in group_ambiguous_rows if row["tipo_alternativa"]]
+        n_with_alternative = len(rows_with_alternative)
+        ages_s = [row["edad_s"] for row in group_ambiguous_rows]
+        breakdown_row = dict(common_columns)
+        # Redondeos para que las tablas se lean (edades con 1 decimal).
+        breakdown_row.update({
+            "con_alternativa": n_with_alternative,
+            "alt_otro_AIS_pct": round_percentage(
+                sum(row["tipo_alternativa"] == "otro_AIS" for row in rows_with_alternative),
+                n_with_alternative),
+            "alt_otra_det_pct": round_percentage(
+                sum(row["tipo_alternativa"] == "otra_deteccion" for row in rows_with_alternative),
+                n_with_alternative),
+            "alt_ambas_pct": round_percentage(
+                sum(row["tipo_alternativa"] == "ambas" for row in rows_with_alternative),
+                n_with_alternative),
+            "alt_mas_barata_pct": round_percentage(
+                sum(row["alternativa_mas_barata"] for row in rows_with_alternative),
+                n_with_alternative),
+            "correctas_pct": round_percentage(
+                sum(row["correcta"] for row in group_ambiguous_rows), n_ambiguous),
+            "incorrectas_pct": round_percentage(
+                sum(not row["correcta"] for row in group_ambiguous_rows), n_ambiguous),
+            "barco_con_ais_pct": round_percentage(
+                sum(row["barco_con_ais"] for row in group_ambiguous_rows), n_ambiguous),
+            "barco_sin_ais_pct": round_percentage(
+                sum(not row["barco_con_ais"] for row in group_ambiguous_rows), n_ambiguous),
+            "clase_A_pct": round_percentage(
+                sum(row["clase_ais"] == "A" for row in group_ambiguous_rows), n_ambiguous),
+            "clase_B_pct": round_percentage(
+                sum(row["clase_ais"] == "B" for row in group_ambiguous_rows), n_ambiguous),
+            "edad_mediana_s": round(statistics.median(ages_s), 1) if ages_s else None,
+            "edad_min_s": round(min(ages_s), 1) if ages_s else None,
+            "edad_max_s": round(max(ages_s), 1) if ages_s else None,
         })
-        desglose_tab.append(fila_d)
+        breakdown_table.append(breakdown_row)
 
         # Cruce: por combinación de motivos, cuántas, % correctas, % barco sin AIS,
-        # % con clase B y edad mediana.
-        for comb in COMBINACIONES:
-            g = [x for x in amb if x["motivos"] == comb]
-            if not g:
+        # % con clase B y edad mediana (con 1 decimal, como en el desglose).
+        for combination in REASON_COMBINATIONS:
+            combination_rows = [row for row in group_ambiguous_rows
+                                if row["motivos"] == combination]
+            if not combination_rows:
                 continue
-            cruce_tab.append({
-                "n_vessels": n, "modo": m, "retraso_s": d, "motivos": comb, "ambiguas": len(g),
-                "pct_de_ambiguas": pct(len(g), k),
-                "correctas_pct": pct(sum(x["correcta"] for x in g), len(g)),
-                "barco_sin_ais_pct": pct(sum(not x["barco_con_ais"] for x in g), len(g)),
-                "mmsi_real_entre_alternativas_pct_de_incorrectas_con_ais": pct(
-                    sum(x["mmsi_real_entre_alternativas"] for x in g
-                        if not x["correcta"] and x["barco_con_ais"]),
-                    sum(1 for x in g if not x["correcta"] and x["barco_con_ais"])),
-                "clase_B_pct": pct(sum(x["clase_ais"] == "B" for x in g), len(g)),
-                "edad_mediana_s": round(statistics.median(x["edad_s"] for x in g), 1),
+            n_combination = len(combination_rows)
+            cross_table.append({
+                "n_vessels": n_vessels, "modo": mode, "retraso_s": ais_delay_s,
+                "motivos": combination, "ambiguas": n_combination,
+                "pct_de_ambiguas": round_percentage(n_combination, n_ambiguous),
+                "correctas_pct": round_percentage(
+                    sum(row["correcta"] for row in combination_rows), n_combination),
+                "barco_sin_ais_pct": round_percentage(
+                    sum(not row["barco_con_ais"] for row in combination_rows), n_combination),
+                "mmsi_real_entre_alternativas_pct_de_incorrectas_con_ais": round_percentage(
+                    sum(row["mmsi_real_entre_alternativas"] for row in combination_rows
+                        if not row["correcta"] and row["barco_con_ais"]),
+                    sum(1 for row in combination_rows
+                        if not row["correcta"] and row["barco_con_ais"])),
+                "clase_B_pct": round_percentage(
+                    sum(row["clase_ais"] == "B" for row in combination_rows), n_combination),
+                "edad_mediana_s": round(
+                    statistics.median(row["edad_s"] for row in combination_rows), 1),
             })
-    return motivos_tab, desglose_tab, cruce_tab
+    return reason_table, breakdown_table, cross_table
 
 
-def write_outputs(verif, motivos_tab, desglose_tab, cruce_tab, detalle):
-    """Escribe los cinco CSV en ``SALIDA`` y avisa de cada uno."""
-    SALIDA.mkdir(parents=True, exist_ok=True)
-    for nombre, filas in {"verificacion_totales.csv": verif, "tabla_motivos.csv": motivos_tab,
-                          "tabla_desglose.csv": desglose_tab,
-                          "tabla_motivo_cruzado.csv": cruce_tab,
-                          "detalle_ambiguas.csv": detalle}.items():
-        exp1.write_csv(SALIDA / nombre, filas)
-        print(f"Escrito: {SALIDA / nombre}")
+def write_outputs(verification_rows, reason_table, breakdown_table, cross_table,
+                  ambiguous_detail_rows):
+    """Escribe los cinco CSV en ``OUTPUT_DIR`` y avisa de cada uno."""
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    rows_by_file_name = {"verificacion_totales.csv": verification_rows,
+                         "tabla_motivos.csv": reason_table,
+                         "tabla_desglose.csv": breakdown_table,
+                         "tabla_motivo_cruzado.csv": cross_table,
+                         "detalle_ambiguas.csv": ambiguous_detail_rows}
+    for file_name, rows in rows_by_file_name.items():
+        experiment1.write_csv(OUTPUT_DIR / file_name, rows)
+        print(f"Escrito: {OUTPUT_DIR / file_name}")
 
 
 def main():
     """Ejecuta el diagnóstico completo: detalle, verificación, tablas, ficheros e impresión."""
-    detalle, por_escenario = run_ambiguous_details(exp1.N_BARCOS, RETRASOS, exp1.SEMILLAS)
-    claves = [(n, d, m) for n in exp1.N_BARCOS for m in exp1.MODOS for d in RETRASOS]
-    verif = verify_against_experiment1(detalle, por_escenario, claves)
-    motivos_tab, desglose_tab, cruce_tab = build_tables(detalle, por_escenario, claves)
-    write_outputs(verif, motivos_tab, desglose_tab, cruce_tab, detalle)
-    imprimir("verificación", verif)
-    imprimir("motivos (% de las ambiguas)", motivos_tab)
-    imprimir("desglose", desglose_tab)
-    imprimir("cruce por motivo", cruce_tab)
+    ambiguous_detail_rows, scenario_rows = run_ambiguous_details(
+        experiment1.VESSEL_COUNTS, AIS_DELAYS_S, experiment1.SEEDS)
+    group_keys = [(n_vessels, ais_delay_s, mode)
+                  for n_vessels in experiment1.VESSEL_COUNTS
+                  for mode in experiment1.MODES
+                  for ais_delay_s in AIS_DELAYS_S]
+    verification_rows = verify_against_experiment1(ambiguous_detail_rows, scenario_rows,
+                                                   group_keys)
+    reason_table, breakdown_table, cross_table = build_tables(ambiguous_detail_rows,
+                                                              scenario_rows, group_keys)
+    write_outputs(verification_rows, reason_table, breakdown_table, cross_table,
+                  ambiguous_detail_rows)
+    print_table("verificación", verification_rows)
+    print_table("motivos (% de las ambiguas)", reason_table)
+    print_table("desglose", breakdown_table)
+    print_table("cruce por motivo", cross_table)
 
 
 if __name__ == "__main__":

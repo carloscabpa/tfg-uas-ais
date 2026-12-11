@@ -60,38 +60,49 @@ from tfg_uas_ais.scenarios.generator import ScenarioConfig, generate_scenario
 
 # --- Parámetros del experimento ------------------------------------------------
 
-N_BARCOS = (5, 20)  # barcos en la zona: las dos densidades
-ETIQUETA_DENSIDAD = {5: "representativo", 20: "estrés"}
-RETRASOS_S = (0.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0)  # s, retraso fijo del AIS
-SEMILLAS = tuple(range(100))  # una semilla = un escenario por densidad y retraso
-MODOS = ("normalizado", "fijo")
-CARPETA_SALIDA = Path("runs/experimento1")
+# Barcos en la zona: las dos densidades de los experimentos según el caso de uso
+# (D18): 5 barcos, el caso representativo, y 20, la prueba de estrés.
+VESSEL_COUNTS = (5, 20)
+DENSITY_LABEL = {5: "representativo", 20: "estrés"}
+# s, retraso fijo que se suma a la edad de todos los mensajes AIS. De 0 a 120 s:
+# hasta el doble del umbral de obsoleto (60 s, AISConfig.stale_after_s), para ver
+# qué pasa antes y después de que los mensajes caduquen. Pasos de 15 s hasta 60 s,
+# donde se espera el cambio, y de 30 s después (decisión nuestra).
+AIS_DELAYS_S = (0.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0)
+# 100 escenarios por configuración (una semilla = un escenario por densidad y
+# retraso): con ellos, el intervalo de confianza del 95 % de las diferencias
+# queda en ±8,3 puntos como mucho con 5 barcos y en ±4,2 con 20. Para reducirlo
+# a la mitad harían falta 400, porque el intervalo solo se estrecha con la raíz
+# del número de escenarios (decisión nuestra).
+SEEDS = tuple(range(100))
+MODES = ("normalizado", "fijo")
+OUTPUT_DIR = Path("runs/experimento1")
 
 # El resto de parámetros, por defecto.
-CONFIG_ESCENARIO = ScenarioConfig()
-CONFIG_AIS = AISConfig()
-CONFIG_CORRELACION = CorrelationConfig()
+SCENARIO_CONFIG = ScenarioConfig()
+AIS_CONFIG = AISConfig()
+CORRELATION_CONFIG = CorrelationConfig()
 
-# Intervalo de confianza del 95 % de la media: media ± Z_95 · s / √n, con la
-# aproximación normal (adecuada con n ≈ 100 escenarios por grupo).
-Z_95 = 1.96
+# Intervalo de confianza del 95 % de la media: media ± Z_SCORE_95 · s / √n, con
+# la aproximación normal (adecuada con n ≈ 100 escenarios por grupo).
+Z_SCORE_95 = 1.96
 
 # Agrupaciones de casos para la figura. Se resumen a partir de la suma por
 # escenario (la desviación típica de una suma no es la suma de desviaciones).
-GRUPOS = {
+OUTCOME_GROUPS = {
     "pareja_correcta": ("acierto", "ambigua_correcta"),
     "pareja_equivocada": ("error_peligroso", "ambigua_incorrecta"),
 }
 # Qué casos suma cada métrica del resumen: cada caso por separado y los grupos.
-COMPONENTES = {caso: (caso,) for caso in OUTCOMES} | GRUPOS
+METRIC_COMPONENTS = {outcome: (outcome,) for outcome in OUTCOMES} | OUTCOME_GROUPS
 
 # Comparación pareada: métricas en las que se calcula, escenario a escenario,
 # la diferencia normalizado − fijo (en puntos porcentuales).
-METRICAS_PAREADAS = ("pareja_correcta", "falsa_alarma", "discrepancia_correcta",
-                     "error_peligroso", "pareja_equivocada")
+PAIRED_METRICS = ("pareja_correcta", "falsa_alarma", "discrepancia_correcta",
+                  "error_peligroso", "pareja_equivocada")
 
 # Paneles de la figura: (métrica del resumen, título).
-PANELES = (
+FIGURE_PANELS = (
     ("acierto", "(A) Acierto"),
     ("pareja_correcta", "(B) Pareja correcta\n(acierto + ambigua correcta)"),
     ("falsa_alarma", "(C) Falsa alarma"),
@@ -101,47 +112,50 @@ PANELES = (
 # Estilo de la figura. Colores: dos primeros tonos de una paleta categórica
 # validada para daltonismo; además cambia el marcador, para que el modo no
 # dependa solo del color (impresión en blanco y negro).
-ESTILO_MODO = {
+MODE_STYLE = {
     "normalizado": {"color": "#2a78d6", "marker": "o"},
     "fijo": {"color": "#eb6834", "marker": "s"},
 }
-COLOR_TEXTO = "#0b0b0b"
-COLOR_TEXTO_SECUNDARIO = "#52514e"
-COLOR_EJES = "#c3c2b7"
-COLOR_REJILLA = "#e1e0d9"
-COLOR_LINEA_MAX_EDAD = "#898781"
+# Grises elegidos por nosotros para que los datos destaquen.
+TEXT_COLOR = "#0b0b0b"
+SECONDARY_TEXT_COLOR = "#52514e"
+AXIS_COLOR = "#c3c2b7"
+GRID_COLOR = "#e1e0d9"
+STALE_THRESHOLD_LINE_COLOR = "#898781"
 # Desplazamiento horizontal de cada modo para que sus barras de error no se
 # tapen cuando coinciden (−1 s y +1 s): es solo visual, no cambia los datos.
-DESPLAZAMIENTO_S = {"normalizado": -1.0, "fijo": 1.0}
-PPP_PNG = 200  # puntos por pulgada de la imagen PNG
+HORIZONTAL_OFFSET_S = {"normalizado": -1.0, "fijo": 1.0}
+# Puntos por pulgada de la imagen PNG: nitidez suficiente en pantalla; la
+# memoria usa el PDF.
+PNG_DPI = 200
 
 
 # --- Cálculo -----------------------------------------------------------------------
 
 
-def fixed_scale_m(config_escenario: ScenarioConfig, config_ais: AISConfig) -> float:
+def compute_fixed_scale_m(scenario_config: ScenarioConfig, ais_config: AISConfig) -> float:
     """Escala del modo fijo: duda combinada de un mensaje de edad 0, en metros.
 
     Con edad 0, σ_det = ``sigma_geo_m`` (la σ de las detecciones simuladas) y
     σ_ais = ``sigma_gps_m`` (la que usa la estimación AIS). ``math.hypot``
     calcula √(a² + b²).
     """
-    return math.hypot(config_escenario.sigma_geo_m, config_ais.sigma_gps_m)
+    return math.hypot(scenario_config.sigma_geo_m, ais_config.sigma_gps_m)
 
 
-def correlation_configs(
-    config_escenario: ScenarioConfig, config_ais: AISConfig
+def build_correlation_config_by_mode(
+    scenario_config: ScenarioConfig, ais_config: AISConfig
 ) -> dict[str, CorrelationConfig]:
     """Configuración de la correlación de cada modo; solo cambia ``fixed_scale_m``."""
     return {
-        "normalizado": CONFIG_CORRELACION,
-        "fijo": replace(CONFIG_CORRELACION,
-                        fixed_scale_m=fixed_scale_m(config_escenario, config_ais)),
+        "normalizado": CORRELATION_CONFIG,
+        "fijo": replace(CORRELATION_CONFIG,
+                        fixed_scale_m=compute_fixed_scale_m(scenario_config, ais_config)),
     }
 
 
 def run_scenario(
-    config_escenario: ScenarioConfig, config_ais: AISConfig, semilla: int
+    scenario_config: ScenarioConfig, ais_config: AISConfig, seed: int
 ) -> list[dict]:
     """Genera un escenario y lo evalúa en los dos modos.
 
@@ -150,36 +164,39 @@ def run_scenario(
     casos. Recibe las configuraciones como parámetro para que el script de
     diagnóstico pueda reutilizarla con otros valores.
     """
-    escenario = generate_scenario(config_escenario, semilla)
-    posiciones = estimate_positions(escenario.ais_messages, config_escenario.image_timestamp_utc,
-                                    config_ais)
-    verdad = build_true_mmsi_by_detection(escenario)
+    scenario = generate_scenario(scenario_config, seed)
+    ais_positions = estimate_positions(scenario.ais_messages,
+                                       scenario_config.image_timestamp_utc, ais_config)
+    true_mmsi_by_detection = build_true_mmsi_by_detection(scenario)
 
-    filas = []
-    for modo, config_correlacion in correlation_configs(config_escenario, config_ais).items():
-        resultados = correlate(escenario.detections, posiciones, escenario.footprint,
-                               config_correlacion)
-        recuentos, n = count_detection_outcomes(resultados, verdad)
-        filas.append({"n_vessels": config_escenario.n_vessels,
-                      "retraso_s": config_escenario.ais_delay_s,
-                      "semilla": semilla, "modo": modo,
-                      "n_detecciones": n, **recuentos})
-    return filas
+    rows = []
+    correlation_config_by_mode = build_correlation_config_by_mode(scenario_config, ais_config)
+    for mode, correlation_config in correlation_config_by_mode.items():
+        results = correlate(scenario.detections, ais_positions, scenario.footprint,
+                            correlation_config)
+        outcome_counts, n_detections = count_detection_outcomes(results,
+                                                                true_mmsi_by_detection)
+        rows.append({"n_vessels": scenario_config.n_vessels,
+                     "retraso_s": scenario_config.ais_delay_s,
+                     "semilla": seed, "modo": mode,
+                     "n_detecciones": n_detections, **outcome_counts})
+    return rows
 
 
-def percentage(fila: dict, metrica: str) -> float:
+def compute_percentage(row: dict, metric: str) -> float:
     """Porcentaje de las detecciones del escenario que caen en la métrica."""
-    suma = sum(fila[caso] for caso in COMPONENTES[metrica])
-    return 100.0 * suma / fila["n_detecciones"]
+    metric_count = sum(row[outcome] for outcome in METRIC_COMPONENTS[metric])
+    return 100.0 * metric_count / row["n_detecciones"]
 
 
-def summarize(filas: list[dict]) -> list[dict]:
+def summarize(rows: list[dict]) -> list[dict]:
     """Resume cada métrica, en %, por (densidad, retraso, modo).
 
     - El porcentaje se calcula por escenario y después se promedia entre
       semillas: cada escenario pesa lo mismo, tenga más o menos detecciones.
-    - Desviación típica muestral (``ddof=1``) e intervalo de confianza del
-      95 % de la media: ``Z_95 · dt / √n``, con n = ``n_escenarios``.
+    - Desviación típica muestral (``ddof=1``): se divide entre n − 1 y no
+      entre n, como se hace con una muestra. Intervalo de confianza del 95 %
+      de la media: ``Z_SCORE_95 · dt / √n``, con n = ``n_escenarios``.
     - Los escenarios sin detecciones no tienen porcentaje y se excluyen de
       las métricas; ``n_sin_detecciones`` dice cuántos son. Las detecciones no
       dependen del retraso ni del modo, así que se excluyen las mismas
@@ -187,37 +204,38 @@ def summarize(filas: list[dict]) -> list[dict]:
     - ``media_detecciones_por_foto`` se calcula con **todos** los escenarios
       del grupo, también los que no tienen detecciones.
 
-    El orden de salida es el de primera aparición en ``filas``.
+    El orden de salida es el de primera aparición en ``rows``.
     """
-    grupos: dict[tuple[int, float, str], list[dict]] = {}
-    for fila in filas:
-        clave = (fila["n_vessels"], fila["retraso_s"], fila["modo"])
-        grupos.setdefault(clave, []).append(fila)
+    rows_by_group: dict[tuple[int, float, str], list[dict]] = {}
+    for row in rows:
+        group_key = (row["n_vessels"], row["retraso_s"], row["modo"])
+        rows_by_group.setdefault(group_key, []).append(row)
 
-    resumen = []
-    for (n_vessels, retraso_s, modo), filas_grupo in grupos.items():
-        con_detecciones = [fila for fila in filas_grupo if fila["n_detecciones"] > 0]
-        n = len(con_detecciones)
-        linea = {
+    summary_rows = []
+    for (n_vessels, ais_delay_s, mode), group_rows in rows_by_group.items():
+        rows_with_detections = [row for row in group_rows if row["n_detecciones"] > 0]
+        n_scenarios = len(rows_with_detections)
+        summary_row = {
             "n_vessels": n_vessels,
-            "retraso_s": retraso_s,
-            "modo": modo,
-            "n_escenarios": n,
-            "n_sin_detecciones": len(filas_grupo) - n,
+            "retraso_s": ais_delay_s,
+            "modo": mode,
+            "n_escenarios": n_scenarios,
+            "n_sin_detecciones": len(group_rows) - n_scenarios,
             "media_detecciones_por_foto":
-                float(np.mean([fila["n_detecciones"] for fila in filas_grupo])),
+                float(np.mean([row["n_detecciones"] for row in group_rows])),
         }
-        for metrica in COMPONENTES:
-            valores = [percentage(fila, metrica) for fila in con_detecciones]
-            desviacion = float(np.std(valores, ddof=1))
-            linea[f"{metrica}_media_pct"] = float(np.mean(valores))
-            linea[f"{metrica}_dt_pct"] = desviacion
-            linea[f"{metrica}_ic95_pct"] = Z_95 * desviacion / math.sqrt(n)
-        resumen.append(linea)
-    return resumen
+        for metric in METRIC_COMPONENTS:
+            percentages = [compute_percentage(row, metric) for row in rows_with_detections]
+            standard_deviation_pct = float(np.std(percentages, ddof=1))
+            summary_row[f"{metric}_media_pct"] = float(np.mean(percentages))
+            summary_row[f"{metric}_dt_pct"] = standard_deviation_pct
+            summary_row[f"{metric}_ic95_pct"] = (Z_SCORE_95 * standard_deviation_pct
+                                                 / math.sqrt(n_scenarios))
+        summary_rows.append(summary_row)
+    return summary_rows
 
 
-def paired_differences(filas: list[dict]) -> list[dict]:
+def compute_paired_differences(rows: list[dict]) -> list[dict]:
     """Diferencia normalizado − fijo, escenario a escenario, por (densidad, retraso).
 
     Los dos modos se aplican al **mismo** escenario (misma densidad, retraso y
@@ -227,197 +245,208 @@ def paired_differences(filas: list[dict]) -> list[dict]:
     intervalo de la diferencia suele ser más estrecho que si se comparasen las
     dos medias por separado.
 
-    Para cada (densidad, retraso) y cada métrica de ``METRICAS_PAREADAS``
+    Para cada (densidad, retraso) y cada métrica de ``PAIRED_METRICS``
     devuelve una fila con:
 
     - ``diferencia_media_pp``: media de las diferencias, en puntos de % (pp);
       positiva = el modo normalizado da un porcentaje mayor;
-    - ``ic95_pp``: semiancho del IC 95 % de esa media, ``Z_95 · s / √n``, y
-      sus extremos ``ic95_inferior_pp`` e ``ic95_superior_pp``;
+    - ``ic95_pp``: semiancho del IC 95 % de esa media, ``Z_SCORE_95 · s / √n``,
+      y sus extremos ``ic95_inferior_pp`` e ``ic95_superior_pp``;
     - ``significativa``: True si el intervalo no incluye el 0.
 
     Los escenarios sin detecciones se excluyen (no tienen porcentaje).
     Lanza ValueError si un escenario no tiene exactamente los dos modos.
     """
-    # 1. Emparejar: (densidad, retraso, semilla) → {modo: fila}.
-    parejas: dict[tuple[int, float, int], dict[str, dict]] = {}
-    for fila in filas:
-        clave = (fila["n_vessels"], fila["retraso_s"], fila["semilla"])
-        parejas.setdefault(clave, {})[fila["modo"]] = fila
+    # 1. Emparejar: (densidad, retraso, semilla) → par {modo: fila}.
+    pair_by_scenario: dict[tuple[int, float, int], dict[str, dict]] = {}
+    for row in rows:
+        scenario_key = (row["n_vessels"], row["retraso_s"], row["semilla"])
+        pair_by_scenario.setdefault(scenario_key, {})[row["modo"]] = row
 
     # 2. Agrupar los pares por (densidad, retraso), sin escenarios vacíos.
-    grupos: dict[tuple[int, float], list[dict[str, dict]]] = {}
-    for (n_vessels, retraso_s, semilla), por_modo in parejas.items():
-        if set(por_modo) != {"normalizado", "fijo"}:
-            raise ValueError(f"el escenario (n_vessels={n_vessels}, retraso_s={retraso_s}, "
-                             f"semilla={semilla}) no tiene los dos modos: {sorted(por_modo)}")
-        if por_modo["normalizado"]["n_detecciones"] > 0:
-            grupos.setdefault((n_vessels, retraso_s), []).append(por_modo)
+    pairs_by_group: dict[tuple[int, float], list[dict[str, dict]]] = {}
+    for (n_vessels, ais_delay_s, seed), pair in pair_by_scenario.items():
+        if set(pair) != {"normalizado", "fijo"}:
+            raise ValueError(f"el escenario (n_vessels={n_vessels}, retraso_s={ais_delay_s}, "
+                             f"semilla={seed}) no tiene los dos modos: {sorted(pair)}")
+        if pair["normalizado"]["n_detecciones"] > 0:
+            pairs_by_group.setdefault((n_vessels, ais_delay_s), []).append(pair)
 
     # 3. Diferencias escenario a escenario, su media y su IC 95 %.
-    diferencias = []
-    for (n_vessels, retraso_s), pares in grupos.items():
-        n = len(pares)
-        for metrica in METRICAS_PAREADAS:
-            valores = [percentage(par["normalizado"], metrica) - percentage(par["fijo"], metrica)
-                       for par in pares]
-            media = float(np.mean(valores))
-            semiancho = Z_95 * float(np.std(valores, ddof=1)) / math.sqrt(n)
-            diferencias.append({
+    difference_rows = []
+    for (n_vessels, ais_delay_s), pairs in pairs_by_group.items():
+        n_scenarios = len(pairs)
+        for metric in PAIRED_METRICS:
+            differences_pp = [compute_percentage(pair["normalizado"], metric)
+                              - compute_percentage(pair["fijo"], metric)
+                              for pair in pairs]
+            mean_difference_pp = float(np.mean(differences_pp))
+            ci95_half_width_pp = (Z_SCORE_95 * float(np.std(differences_pp, ddof=1))
+                                  / math.sqrt(n_scenarios))
+            difference_rows.append({
                 "n_vessels": n_vessels,
-                "retraso_s": retraso_s,
-                "metrica": metrica,
-                "n_escenarios": n,
-                "diferencia_media_pp": media,
-                "ic95_pp": semiancho,
-                "ic95_inferior_pp": media - semiancho,
-                "ic95_superior_pp": media + semiancho,
+                "retraso_s": ais_delay_s,
+                "metrica": metric,
+                "n_escenarios": n_scenarios,
+                "diferencia_media_pp": mean_difference_pp,
+                "ic95_pp": ci95_half_width_pp,
+                "ic95_inferior_pp": mean_difference_pp - ci95_half_width_pp,
+                "ic95_superior_pp": mean_difference_pp + ci95_half_width_pp,
                 # El IC no incluye el 0 si está entero por encima o por debajo.
-                "significativa": media - semiancho > 0 or media + semiancho < 0,
+                "significativa": (mean_difference_pp - ci95_half_width_pp > 0
+                                  or mean_difference_pp + ci95_half_width_pp < 0),
             })
-    return diferencias
+    return difference_rows
 
 
 # --- Salida ------------------------------------------------------------------------
 
 
-def write_csv(ruta: Path, filas: list[dict]) -> None:
+def write_csv(path: Path, rows: list[dict]) -> None:
     """Escribe las filas en un CSV; las columnas son las claves de la primera fila."""
-    with open(ruta, "w", newline="", encoding="utf-8") as fichero:
-        escritor = csv.DictWriter(fichero, fieldnames=list(filas[0]))
-        escritor.writeheader()
-        escritor.writerows(filas)
+    with open(path, "w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.DictWriter(csv_file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
-def decimal_es(valor: float, decimales: int = 1) -> str:
+def format_decimal_comma(value: float, n_decimals: int = 1) -> str:
     """Formatea un número con coma decimal, como se escribe en español."""
-    return f"{valor:.{decimales}f}".replace(".", ",")
+    return f"{value:.{n_decimals}f}".replace(".", ",")
 
 
-def draw_figure(resumen: list[dict], ruta_sin_extension: Path) -> None:
+def draw_figure(summary_rows: list[dict], path_without_suffix: Path) -> None:
     """Dibuja los cuatro paneles de **una** densidad y los guarda en PNG y PDF.
 
-    ``resumen`` contiene solo las líneas de esa densidad. Eje horizontal:
+    ``summary_rows`` contiene solo las líneas de esa densidad. Eje horizontal:
     retraso (s); vertical: % de detecciones. Una línea por modo con barras del
-    intervalo de confianza del 95 % de la media y una línea vertical en
-    ``max_age_s``, a partir de donde los mensajes son obsoletos. El título
+    intervalo de confianza del 95 % de la media y una línea vertical en el
+    umbral de obsoleto (``stale_after_s``): desde ese retraso son obsoletos
+    todos los mensajes; con retrasos menores, ya lo son algunos. El título
     indica la densidad y la media de detecciones por foto.
     """
-    n_vessels = resumen[0]["n_vessels"]
-    media_detecciones = resumen[0]["media_detecciones_por_foto"]
-    n_escenarios = resumen[0]["n_escenarios"]
+    # Tamaños, grosores, tamaños de letra y posiciones elegidos a ojo (decisión
+    # nuestra) para que la figura se lea bien en la memoria; no afectan a los datos.
+    n_vessels = summary_rows[0]["n_vessels"]
+    mean_detections_per_image = summary_rows[0]["media_detecciones_por_foto"]
+    n_scenarios = summary_rows[0]["n_escenarios"]
 
-    barrera_fija_m = CONFIG_CORRELACION.max_pair_cost * fixed_scale_m(CONFIG_ESCENARIO, CONFIG_AIS)
-    etiqueta_modo = {
+    fixed_max_distance_m = (CORRELATION_CONFIG.max_pair_cost
+                            * compute_fixed_scale_m(SCENARIO_CONFIG, AIS_CONFIG))
+    label_by_mode = {
         "normalizado": "Barrera normalizada (crece con la edad)",
-        "fijo": f"Barrera fija ({barrera_fija_m:.0f} m)",
+        "fijo": f"Barrera fija ({fixed_max_distance_m:.0f} m)",
     }
-    etiqueta_max_edad = (f"Edad máxima ({CONFIG_AIS.stale_after_s:.0f} s): "
-                         "AIS obsoleto a partir de aquí")
-    retrasos = sorted({linea["retraso_s"] for linea in resumen})
+    stale_threshold_label = (f"Edad máxima ({AIS_CONFIG.stale_after_s:.0f} s): "
+                             "AIS obsoleto a partir de aquí")
+    ais_delays_s = sorted({row["retraso_s"] for row in summary_rows})
     # Elementos de la leyenda: se guardan al dibujar (son iguales en todos los
     # paneles) para fijar su orden: primero los modos, después la línea.
-    elementos_modo = {}
-    linea_max_edad = None
+    legend_handle_by_mode = {}
+    stale_threshold_line = None
 
-    figura = Figure(figsize=(9.0, 7.0))  # pulgadas
-    ejes = figura.subplots(2, 2, sharex=True)
-    for eje, (metrica, titulo) in zip(ejes.flat, PANELES):
-        for modo in MODOS:
-            lineas = [linea for linea in resumen if linea["modo"] == modo]
-            elementos_modo[modo] = eje.errorbar(
-                [linea["retraso_s"] + DESPLAZAMIENTO_S[modo] for linea in lineas],
-                [linea[f"{metrica}_media_pct"] for linea in lineas],
-                yerr=[linea[f"{metrica}_ic95_pct"] for linea in lineas],
-                color=ESTILO_MODO[modo]["color"],
-                marker=ESTILO_MODO[modo]["marker"],
+    figure = Figure(figsize=(9.0, 7.0))  # pulgadas
+    panels = figure.subplots(2, 2, sharex=True)
+    for panel, (metric, title) in zip(panels.flat, FIGURE_PANELS):
+        for mode in MODES:
+            mode_rows = [row for row in summary_rows if row["modo"] == mode]
+            legend_handle_by_mode[mode] = panel.errorbar(
+                [row["retraso_s"] + HORIZONTAL_OFFSET_S[mode] for row in mode_rows],
+                [row[f"{metric}_media_pct"] for row in mode_rows],
+                yerr=[row[f"{metric}_ic95_pct"] for row in mode_rows],
+                color=MODE_STYLE[mode]["color"],
+                marker=MODE_STYLE[mode]["marker"],
                 markersize=5, linewidth=2, elinewidth=1, capsize=3,
             )
-        linea_max_edad = eje.axvline(CONFIG_AIS.stale_after_s, color=COLOR_LINEA_MAX_EDAD,
-                                     linestyle="--", linewidth=1)
+        stale_threshold_line = panel.axvline(AIS_CONFIG.stale_after_s,
+                                             color=STALE_THRESHOLD_LINE_COLOR,
+                                             linestyle="--", linewidth=1)
 
-        eje.set_title(titulo, fontsize=10, color=COLOR_TEXTO, loc="left")
-        eje.set_xticks(retrasos)
-        eje.set_ylim(bottom=0)
-        eje.grid(axis="y", color=COLOR_REJILLA, linewidth=0.8)
-        eje.set_axisbelow(True)  # la rejilla, por detrás de los datos
-        for lado in ("top", "right"):
-            eje.spines[lado].set_visible(False)
-        for lado in ("left", "bottom"):
-            eje.spines[lado].set_color(COLOR_EJES)
-        eje.tick_params(colors=COLOR_TEXTO_SECUNDARIO, labelsize=9)
+        panel.set_title(title, fontsize=10, color=TEXT_COLOR, loc="left")
+        panel.set_xticks(ais_delays_s)
+        panel.set_ylim(bottom=0)
+        panel.grid(axis="y", color=GRID_COLOR, linewidth=0.8)
+        panel.set_axisbelow(True)  # la rejilla, por detrás de los datos
+        for side in ("top", "right"):
+            panel.spines[side].set_visible(False)
+        for side in ("left", "bottom"):
+            panel.spines[side].set_color(AXIS_COLOR)
+        panel.tick_params(colors=SECONDARY_TEXT_COLOR, labelsize=9)
 
-    for eje in ejes[1]:
-        eje.set_xlabel("Retraso de los mensajes AIS (s)", color=COLOR_TEXTO_SECUNDARIO)
-    for eje in ejes[:, 0]:
-        eje.set_ylabel("% de detecciones", color=COLOR_TEXTO_SECUNDARIO)
+    for panel in panels[1]:
+        panel.set_xlabel("Retraso de los mensajes AIS (s)", color=SECONDARY_TEXT_COLOR)
+    for panel in panels[:, 0]:
+        panel.set_ylabel("% de detecciones", color=SECONDARY_TEXT_COLOR)
 
     # Título con la densidad, leyenda común debajo y nota de las barras al pie.
-    figura.suptitle(
-        f"Densidad «{ETIQUETA_DENSIDAD.get(n_vessels, '')}»: {n_vessels} barcos en la zona "
-        f"(media de {decimal_es(media_detecciones)} detecciones por foto)",
-        fontsize=12, color=COLOR_TEXTO, y=0.985,
+    figure.suptitle(
+        f"Densidad «{DENSITY_LABEL.get(n_vessels, '')}»: {n_vessels} barcos en la zona "
+        f"(media de {format_decimal_comma(mean_detections_per_image)} detecciones por foto)",
+        fontsize=12, color=TEXT_COLOR, y=0.985,
     )
-    figura.legend(
-        [elementos_modo[modo] for modo in MODOS] + [linea_max_edad],
-        [etiqueta_modo[modo] for modo in MODOS] + [etiqueta_max_edad],
+    figure.legend(
+        [legend_handle_by_mode[mode] for mode in MODES] + [stale_threshold_line],
+        [label_by_mode[mode] for mode in MODES] + [stale_threshold_label],
         loc="upper center", bbox_to_anchor=(0.5, 0.945), ncol=3, frameon=False,
-        fontsize=9, labelcolor=COLOR_TEXTO,
+        fontsize=9, labelcolor=TEXT_COLOR,
     )
-    figura.text(
+    figure.text(
         0.01, 0.01,
         f"Barras de error: intervalo de confianza del 95 % de la media "
-        f"({decimal_es(Z_95, 2)} · s / √n, n = {n_escenarios} escenarios con detecciones).\n"
-        f"Las series se desplazan ±{DESPLAZAMIENTO_S['fijo']:.0f} s en horizontal "
+        f"({format_decimal_comma(Z_SCORE_95, 2)} · s / √n, "
+        f"n = {n_scenarios} escenarios con detecciones).\n"
+        f"Las series se desplazan ±{HORIZONTAL_OFFSET_S['fijo']:.0f} s en horizontal "
         f"para que no se solapen.",
-        fontsize=8, color=COLOR_TEXTO_SECUNDARIO,
+        fontsize=8, color=SECONDARY_TEXT_COLOR,
     )
     # rect = (izquierda, abajo, derecha, arriba): deja sitio para título,
     # leyenda y nota al pie (dos líneas).
-    figura.tight_layout(rect=(0, 0.045, 1, 0.935))
+    figure.tight_layout(rect=(0, 0.045, 1, 0.935))
 
-    figura.savefig(ruta_sin_extension.with_suffix(".png"), dpi=PPP_PNG)
-    figura.savefig(ruta_sin_extension.with_suffix(".pdf"))
+    figure.savefig(path_without_suffix.with_suffix(".png"), dpi=PNG_DPI)
+    figure.savefig(path_without_suffix.with_suffix(".pdf"))
 
 
-def run_experiment(n_barcos, retrasos_s, semillas, carpeta: Path) -> dict[str, Path]:
-    """Ejecuta el experimento completo y escribe CSV y figuras en ``carpeta``.
+def run_experiment(vessel_counts, ais_delays_s, seeds, output_dir: Path) -> dict[str, Path]:
+    """Ejecuta el experimento completo y escribe CSV y figuras en ``output_dir``.
 
     Recorre densidades × retrasos × semillas (en ese orden) y evalúa cada
     escenario en los dos modos. Dibuja una figura por densidad. Devuelve las
     rutas de los ficheros creados.
     """
-    filas = []
-    for n_vessels in n_barcos:
-        for retraso_s in retrasos_s:
-            config = replace(CONFIG_ESCENARIO, n_vessels=n_vessels, ais_delay_s=retraso_s)
-            for semilla in semillas:
-                filas.extend(run_scenario(config, CONFIG_AIS, semilla))
-    resumen = summarize(filas)
+    rows = []
+    for n_vessels in vessel_counts:
+        for ais_delay_s in ais_delays_s:
+            scenario_config = replace(SCENARIO_CONFIG, n_vessels=n_vessels,
+                                      ais_delay_s=ais_delay_s)
+            for seed in seeds:
+                rows.extend(run_scenario(scenario_config, AIS_CONFIG, seed))
+    summary_rows = summarize(rows)
 
-    carpeta.mkdir(parents=True, exist_ok=True)
-    rutas = {
-        "resultados": carpeta / "resultados.csv",
-        "resumen": carpeta / "resumen.csv",
-        "diferencias": carpeta / "diferencias_pareadas.csv",
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path_by_output = {
+        "resultados": output_dir / "resultados.csv",
+        "resumen": output_dir / "resumen.csv",
+        "diferencias": output_dir / "diferencias_pareadas.csv",
     }
-    write_csv(rutas["resultados"], filas)
-    write_csv(rutas["resumen"], resumen)
-    write_csv(rutas["diferencias"], paired_differences(filas))
+    write_csv(path_by_output["resultados"], rows)
+    write_csv(path_by_output["resumen"], summary_rows)
+    write_csv(path_by_output["diferencias"], compute_paired_differences(rows))
 
-    for n_vessels in n_barcos:
-        base = carpeta / f"figura_edad_ais_n{n_vessels}"
-        draw_figure([linea for linea in resumen if linea["n_vessels"] == n_vessels], base)
-        rutas[f"figura_n{n_vessels}_png"] = base.with_suffix(".png")
-        rutas[f"figura_n{n_vessels}_pdf"] = base.with_suffix(".pdf")
-    return rutas
+    for n_vessels in vessel_counts:
+        figure_path_without_suffix = output_dir / f"figura_edad_ais_n{n_vessels}"
+        draw_figure([row for row in summary_rows if row["n_vessels"] == n_vessels],
+                    figure_path_without_suffix)
+        path_by_output[f"figura_n{n_vessels}_png"] = figure_path_without_suffix.with_suffix(".png")
+        path_by_output[f"figura_n{n_vessels}_pdf"] = figure_path_without_suffix.with_suffix(".pdf")
+    return path_by_output
 
 
 def main() -> None:
     """Ejecuta el experimento con los parámetros del principio del fichero."""
-    rutas = run_experiment(N_BARCOS, RETRASOS_S, SEMILLAS, CARPETA_SALIDA)
-    for ruta in rutas.values():
-        print(f"Escrito: {ruta}")
+    path_by_output = run_experiment(VESSEL_COUNTS, AIS_DELAYS_S, SEEDS, OUTPUT_DIR)
+    for path in path_by_output.values():
+        print(f"Escrito: {path}")
 
 
 if __name__ == "__main__":

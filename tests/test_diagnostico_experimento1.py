@@ -4,34 +4,40 @@
 """Tests del script de diagnóstico del experimento 1."""
 
 # scripts/ está en las rutas de búsqueda gracias a tests/conftest.py.
-import diagnostico_experimento1 as diagnostico
+import diagnostico_experimento1 as experiment1_diagnostic
+import experimento1_edad_ais as experiment1
 
-SEMILLAS = range(5)
-SIN_RUIDO_NI_DERIVA = diagnostico.DIAGNOSTICOS["(a') ruido casi nulo y drift_k = 0"]
-REFERENCIA = diagnostico.DIAGNOSTICOS["referencia (por defecto, 20 barcos)"]
+SEEDS = range(5)
+NOISELESS_NO_DRIFT_DIAGNOSTIC = experiment1_diagnostic.DIAGNOSTICS[
+    experiment1_diagnostic.NOISELESS_NO_DRIFT_LABEL]
+REFERENCE_DIAGNOSTIC = experiment1_diagnostic.DIAGNOSTICS[experiment1_diagnostic.REFERENCE_LABEL]
 
 
 def test_sin_ruido_ni_deriva_no_hay_parejas_equivocadas():
     """Sin ruido y sin crecimiento de σ, toda pareja es la correcta en los dos modos.
 
-    Es una comprobación de la cadena completa (generador → estimación AIS →
+    Es la verificación del núcleo simulado (generador → estimación AIS →
     correlación → evaluación): si algo emparejase mal, aparecería aquí.
     """
-    for linea in diagnostico.run_diagnostic(*SIN_RUIDO_NI_DERIVA, SEMILLAS):
-        assert linea["pareja_equivocada_media_pct"] == 0.0
-        assert linea["falsa_alarma_media_pct"] == 0.0
-    for contador in diagnostico.wrong_pair_origins(*SIN_RUIDO_NI_DERIVA, SEMILLAS).values():
-        assert sum(contador.values()) == 0
+    summary_rows = experiment1_diagnostic.run_diagnostic(*NOISELESS_NO_DRIFT_DIAGNOSTIC, SEEDS)
+    for summary_row in summary_rows:
+        assert summary_row["pareja_equivocada_media_pct"] == 0.0
+        assert summary_row["falsa_alarma_media_pct"] == 0.0
+    origin_counts_by_mode = experiment1_diagnostic.count_wrong_pair_origins(
+        *NOISELESS_NO_DRIFT_DIAGNOSTIC, SEEDS)
+    for origin_counts in origin_counts_by_mode.values():
+        assert sum(origin_counts.values()) == 0
 
 
 def test_desglose_cuadra_con_las_parejas_equivocadas():
     """El desglose suma, por modo, tantas parejas como las equivocadas del recuento."""
-    config_escenario, config_ais = REFERENCIA
-    filas = []
-    for semilla in SEMILLAS:
-        filas.extend(diagnostico.exp1.run_scenario(config_escenario, config_ais, semilla))
-    origenes = diagnostico.wrong_pair_origins(config_escenario, config_ais, SEMILLAS)
-    for modo, contador in origenes.items():
-        equivocadas = sum(fila["error_peligroso"] + fila["ambigua_incorrecta"]
-                          for fila in filas if fila["modo"] == modo)
-        assert sum(contador.values()) == equivocadas > 0
+    scenario_config, ais_config = REFERENCE_DIAGNOSTIC
+    rows = []
+    for seed in SEEDS:
+        rows.extend(experiment1.run_scenario(scenario_config, ais_config, seed))
+    origin_counts_by_mode = experiment1_diagnostic.count_wrong_pair_origins(
+        scenario_config, ais_config, SEEDS)
+    for mode, origin_counts in origin_counts_by_mode.items():
+        n_wrong_pairs = sum(row["error_peligroso"] + row["ambigua_incorrecta"]
+                            for row in rows if row["modo"] == mode)
+        assert sum(origin_counts.values()) == n_wrong_pairs > 0
