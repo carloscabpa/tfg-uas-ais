@@ -30,16 +30,16 @@ import experimento1_edad_ais as exp1
 
 from tfg_uas_ais.ais.estimation import estimate_positions
 from tfg_uas_ais.correlation.correlate import (
-    NOTA_ALTERNATIVA, NOTA_BARRERA, NOTA_OBSOLETO, SEPARADOR_NOTAS, correlate)
+    NOTE_CLOSE_ALTERNATIVE, NOTE_NEAR_GATE, NOTE_SEPARATOR, NOTE_STALE_AIS, correlate)
 from tfg_uas_ais.evaluation.outcomes import (
     count_detection_outcomes, true_mmsi_by_detection)
 from tfg_uas_ais.scenarios.generator import generate_scenario
 
 RETRASOS = (0.0, 30.0, 60.0)
 SALIDA = Path("runs/experimento1_diagnostico")
-CORTO = {NOTA_ALTERNATIVA: "A", NOTA_BARRERA: "B", NOTA_OBSOLETO: "O"}
+CORTO = {NOTE_CLOSE_ALTERNATIVE: "A", NOTE_NEAR_GATE: "B", NOTE_STALE_AIS: "O"}
 COMBINACIONES = ("A", "B", "O", "A+B", "A+O", "B+O", "A+B+O")
-DELTA = exp1.CONFIG_CORRELACION.delta_ambiguedad
+DELTA = exp1.CONFIG_CORRELACION.ambiguity_margin
 
 
 def pct(k, n):
@@ -94,7 +94,7 @@ def run_ambiguous_details(n_barcos, retrasos, semillas):
                     for r in resultados:
                         if r.category != "ambigua":
                             continue
-                        notas = r.note.split(SEPARADOR_NOTAS)
+                        notas = r.note.split(NOTE_SEPARATOR)
                         motivos = "+".join(sorted(CORTO[x] for x in notas))
                         c1 = r.normalized_cost
                         # Alternativas cercanas a partir de candidates (ya filtrados por k_gate).
@@ -103,7 +103,8 @@ def run_ambiguous_details(n_barcos, retrasos, semillas):
                         alt_det = [c for c in r.candidates
                                    if c.detection is not None and c.normalized_cost - c1 < DELTA]
                         tiene_alt = bool(alt_ais or alt_det)
-                        assert tiene_alt == (NOTA_ALTERNATIVA in notas), "alternativa no cuadra"
+                        assert tiene_alt == (NOTE_CLOSE_ALTERNATIVE in notas), (
+                            "alternativa no cuadra")
                         if alt_ais and alt_det:
                             tipo_alt = "ambas"
                         elif alt_ais:

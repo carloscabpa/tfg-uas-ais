@@ -307,7 +307,7 @@ def draw_figure(resumen: list[dict], ruta_sin_extension: Path) -> None:
     media_detecciones = resumen[0]["media_detecciones_por_foto"]
     n_escenarios = resumen[0]["n_escenarios"]
 
-    barrera_fija_m = CONFIG_CORRELACION.k_gate * fixed_scale_m(CONFIG_ESCENARIO, CONFIG_AIS)
+    barrera_fija_m = CONFIG_CORRELACION.max_pair_cost * fixed_scale_m(CONFIG_ESCENARIO, CONFIG_AIS)
     etiqueta_modo = {
         "normalizado": "Barrera normalizada (crece con la edad)",
         "fijo": f"Barrera fija ({barrera_fija_m:.0f} m)",

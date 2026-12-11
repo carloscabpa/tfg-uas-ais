@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 import pytest
 
 from tfg_uas_ais.ais.estimation import AISConfig, estimate_positions
-from tfg_uas_ais.correlation.correlate import CorrelationConfig, NOTA_ALTERNATIVA, correlate
+from tfg_uas_ais.correlation.correlate import (
+    NOTE_CLOSE_ALTERNATIVE, CorrelationConfig, correlate)
 from tfg_uas_ais.datamodel import AISPosition, CorrelationResult, GeoDetection
 from tfg_uas_ais.evaluation.outcomes import (
     CASOS,
@@ -62,7 +63,7 @@ def resultado(categoria, det_id=None, mmsi=None):
         ais=ais_position,
         distance_m=1.0 if es_pareja else None,
         normalized_cost=0.1 if es_pareja else None,
-        note=NOTA_ALTERNATIVA if categoria == "ambigua" else "",
+        note=NOTE_CLOSE_ALTERNATIVE if categoria == "ambigua" else "",
     )
 
 

@@ -5,10 +5,10 @@
 
 La función principal es ``correlate``, que encadena los pasos:
 
-1. ``cost_matrix``: coste normalizado de cada par detección–AIS.
-2. ``assign``: reparto óptimo uno a uno con barrera (``k_gate``).
-3. ``pair_notes``: motivos de ambigüedad de cada pareja.
-4. ``unpaired_ais_notes``: notas de los AIS sin pareja dentro de la huella.
+1. ``compute_cost_matrix``: coste normalizado de cada par detección–AIS.
+2. ``assign_pairs``: reparto óptimo uno a uno con barrera (``max_pair_cost``).
+3. ``build_pair_notes``: motivos de ambigüedad de cada pareja.
+4. ``build_unpaired_ais_notes``: notas de los AIS sin pareja dentro de la huella.
 
 Este módulo solo depende de ``datamodel``: no debe importar nada del simulador
 (``scenarios``), porque con datos reales no lo hay.
@@ -31,74 +31,105 @@ from tfg_uas_ais.datamodel import (
 
 # --- Notas de los resultados -----------------------------------------------------
 # Textos fijos que el código y los tests comparten (nadie los escribe a mano).
-# Si un resultado tiene varias, se unen con SEPARADOR_NOTAS. Las notas no
+# Si un resultado tiene varias, se unen con NOTE_SEPARATOR. Las notas no
 # llevan detalles: las alternativas, con su coste, ya están en ``candidates``.
-NOTA_ALTERNATIVA = "alternativa cercana"
-NOTA_BARRERA = "cerca de la barrera"
-NOTA_OBSOLETO = "AIS obsoleto"
-NOTA_OBSOLETO_SIN_PAREJA = "AIS obsoleto; el barco puede haber salido de la foto"
-NOTA_BORDE = "cerca del borde de la foto"
-SEPARADOR_NOTAS = " | "
+NOTE_CLOSE_ALTERNATIVE = "alternativa cercana"
+NOTE_NEAR_GATE = "cerca de la barrera"
+NOTE_STALE_AIS = "AIS obsoleto"
+NOTE_STALE_UNPAIRED_AIS = "AIS obsoleto; el barco puede haber salido de la foto"
+NOTE_NEAR_IMAGE_EDGE = "cerca del borde de la foto"
+NOTE_SEPARATOR = " | "
 
-# Coste que recibe en el reparto un par fuera de la barrera. Es grande pero
-# finito: con «inf», linear_sum_assignment lanza ValueError si no existe una
-# asignación completa con pares válidos. Ver la explicación en assign().
-COSTE_PROHIBIDO = 1e6
+# Coste que recibe en el reparto un par fuera de la barrera. Un millón: para
+# que compensara elegir un par prohibido haría falta juntar más de 300.000
+# parejas válidas (con la barrera por defecto, cada una cuesta 3 como mucho),
+# así que el reparto siempre prefiere una pareja válida más (decisión nuestra).
+# Es grande pero finito: con «inf», linear_sum_assignment lanza ValueError si
+# no existe una asignación completa con pares válidos. Ver assign_pairs().
+FORBIDDEN_PAIR_COST = 1e6
 
 
-def _exigir(condicion: bool, mensaje: str) -> None:
+def _require(condition: bool, error_message: str) -> None:
     """Lanza ValueError con el mensaje dado si la condición no se cumple."""
-    if not condicion:
-        raise ValueError(mensaje)
+    if not condition:
+        raise ValueError(error_message)
 
 
-def _distancia_m(d: GeoDetection, a: AISPosition) -> float:
+def _compute_distance_m(detection: GeoDetection, ais_position: AISPosition) -> float:
     """Distancia euclídea (m) entre una detección y una posición AIS."""
-    return math.hypot(d.x_m - a.x_m, d.y_m - a.y_m)
+    return math.hypot(detection.x_m - ais_position.x_m, detection.y_m - ais_position.y_m)
 
 
 @dataclass(frozen=True)
 class CorrelationConfig:
-    """Parámetros de la correlación. Todos se miden en «dudas» (coste normalizado).
+    """Parámetros de la correlación.
 
-    - ``k_gate``: barrera. Un par detección–AIS es válido si ``c <= k_gate``.
-    - ``delta_ambiguedad``: una pareja es ambigua si alguna alternativa cuesta
-      menos de ``c₁ + delta_ambiguedad``. Con 0 solo cuentan las alternativas
-      estrictamente más baratas que la pareja: ese caso (CP-18) es el error
-      peligroso y se marca siempre. La comparativa «sin ambigüedad» se hace en
-      la evaluación, contando «ambigua» como «compatible».
-    - ``k_borde``: una pareja con ``c₁ > k_borde`` está cerca de la barrera y es
-      ambigua. Con ``k_borde = k_gate`` este criterio queda desactivado.
+    Valores de partida elegidos antes de los experimentos, con el criterio que
+    explica cada comentario. El experimento 2 los estudia con semillas
+    distintas de las de evaluación.
+
+    Los tres umbrales se comparan con el coste de una pareja: en el modo normal
+    se mide en «dudas» (coste normalizado); en el de umbral fijo, en múltiplos
+    de ``fixed_scale_m``. Entre paréntesis, su símbolo en la memoria:
+
+    - ``max_pair_cost`` (k_gate): barrera. Un par detección–AIS es válido si
+      ``c <= max_pair_cost``.
+    - ``ambiguity_margin`` (δ): una pareja es ambigua si alguna alternativa
+      cuesta menos de ``c₁ + ambiguity_margin``. Con 0 solo cuentan las
+      alternativas estrictamente más baratas que la pareja: ese caso (CP-18) es
+      el error peligroso y se marca siempre. La comparativa «sin ambigüedad» se
+      hace en la evaluación, contando «ambigua» como «compatible».
+    - ``borderline_pair_cost`` (k_borde): una pareja con
+      ``c₁ > borderline_pair_cost`` está cerca de la barrera y es ambigua. Con
+      ``borderline_pair_cost = max_pair_cost`` este criterio queda desactivado.
     - ``fixed_scale_m``: modo de **umbral fijo**, para la comparativa del
       experimento 1. Con None (por defecto) el coste es el normalizado,
       ``d / √(σ_det² + σ_ais²)``. Con un valor en metros, el coste es
       ``d / fixed_scale_m``: equivale a una barrera fija de
-      ``k_gate · fixed_scale_m`` metros, igual para todos los AIS sin importar
-      su edad ni su σ. Los demás criterios (alternativa, borde de la barrera,
-      AIS obsoleto) se aplican igual sobre ese coste.
+      ``max_pair_cost · fixed_scale_m`` metros, igual para todos los AIS sin
+      importar su edad ni su σ. Los demás criterios (alternativa, borde de la
+      barrera, AIS obsoleto) se aplican igual sobre ese coste.
     """
 
-    k_gate: float = 3.0
-    delta_ambiguedad: float = 1.0
-    k_borde: float = 2.5
+    # Una pareja solo es posible si las dos posiciones están a 3 «dudas» o
+    # menos (la duda de las dos juntas). Si el error de posición es el normal,
+    # solo 1 de cada 100 parejas correctas queda más lejos y se pierde. Es la
+    # barrera habitual en asociación de datos (Bar-Shalom).
+    max_pair_cost: float = 3.0
+    # Una alternativa cuenta como claramente peor si está al menos 1 duda más
+    # lejos que la pareja. Diferencias menores pueden deberse al error normal
+    # de las posiciones, así que no permiten saber cuál es la buena. Valor de
+    # partida elegido por nosotros; el experimento 2 estudia qué pasa al
+    # subirlo o bajarlo.
+    ambiguity_margin: float = 1.0
+    # Por encima de 2,5 dudas (y hasta 3) la pareja se acepta, pero se marca
+    # como dudosa para el operador: ahí caen unas 3 de cada 100 parejas
+    # correctas, las que han quedado más lejos de lo normal.
+    borderline_pair_cost: float = 2.5
     fixed_scale_m: float | None = None  # m; None = coste normalizado por σ
 
     def __post_init__(self) -> None:
+        """Comprueba que los valores son finitos y están en su rango, y que
+        borderline_pair_cost no supera a max_pair_cost."""
         # Las condiciones incluyen math.isfinite para rechazar NaN e infinitos.
-        _exigir(math.isfinite(self.k_gate) and self.k_gate > 0,
-                f"k_gate debe ser finito y > 0 (recibido: {self.k_gate})")
-        _exigir(math.isfinite(self.delta_ambiguedad) and self.delta_ambiguedad >= 0,
-                f"delta_ambiguedad debe ser finito y >= 0 (recibido: {self.delta_ambiguedad})")
-        _exigir(math.isfinite(self.k_borde) and 0 < self.k_borde <= self.k_gate,
-                f"k_borde debe ser finito y cumplir 0 < k_borde <= k_gate "
-                f"(recibido: k_borde={self.k_borde}, k_gate={self.k_gate})")
+        _require(math.isfinite(self.max_pair_cost) and self.max_pair_cost > 0,
+                 f"max_pair_cost debe ser finito y > 0 (recibido: {self.max_pair_cost})")
+        _require(math.isfinite(self.ambiguity_margin) and self.ambiguity_margin >= 0,
+                 f"ambiguity_margin debe ser finito y >= 0 "
+                 f"(recibido: {self.ambiguity_margin})")
+        _require(math.isfinite(self.borderline_pair_cost)
+                 and 0 < self.borderline_pair_cost <= self.max_pair_cost,
+                 f"borderline_pair_cost debe ser finito y cumplir "
+                 f"0 < borderline_pair_cost <= max_pair_cost "
+                 f"(recibido: borderline_pair_cost={self.borderline_pair_cost}, "
+                 f"max_pair_cost={self.max_pair_cost})")
         if self.fixed_scale_m is not None:
-            _exigir(math.isfinite(self.fixed_scale_m) and self.fixed_scale_m > 0,
-                    f"fixed_scale_m debe ser None o finito y > 0 m "
-                    f"(recibido: {self.fixed_scale_m})")
+            _require(math.isfinite(self.fixed_scale_m) and self.fixed_scale_m > 0,
+                     f"fixed_scale_m debe ser None o finito y > 0 m "
+                     f"(recibido: {self.fixed_scale_m})")
 
 
-def cost_matrix(
+def compute_cost_matrix(
     detections: Sequence[GeoDetection],
     ais_positions: Sequence[AISPosition],
     fixed_scale_m: float | None = None,
@@ -112,7 +143,8 @@ def cost_matrix(
 
     con ``d`` la distancia euclídea en metros. El coste mide la distancia en
     «dudas»: cuántas veces cabe la incertidumbre combinada en la separación.
-    Los dos errores son independientes, por eso se combinan en cuadratura.
+    Para combinar las dos incertidumbres se suman sus cuadrados y se saca la
+    raíz, porque un error no depende del otro.
 
     Con ``fixed_scale_m`` (modo de umbral fijo, ver ``CorrelationConfig``) el
     coste es ``d / fixed_scale_m`` y las σ no se usan.
@@ -122,111 +154,120 @@ def cost_matrix(
     forma, que es lo que necesita el reparto). Como los tipos ya garantizan
     posiciones finitas y σ > 0, todos los costes son finitos y >= 0.
     """
-    costes = np.zeros((len(detections), len(ais_positions)))
-    for i, d in enumerate(detections):
-        for j, a in enumerate(ais_positions):
+    costs = np.zeros((len(detections), len(ais_positions)))
+    for detection_index, detection in enumerate(detections):
+        for ais_index, ais_position in enumerate(ais_positions):
             if fixed_scale_m is None:
-                escala_m = math.sqrt(d.sigma_m**2 + a.sigma_m**2)  # duda combinada
+                # Duda combinada.
+                scale_m = math.sqrt(detection.sigma_m**2 + ais_position.sigma_m**2)
             else:
-                escala_m = fixed_scale_m  # la misma escala para todos los pares
-            costes[i, j] = _distancia_m(d, a) / escala_m
-    return costes
+                scale_m = fixed_scale_m  # la misma escala para todos los pares
+            costs[detection_index, ais_index] = (
+                _compute_distance_m(detection, ais_position) / scale_m)
+    return costs
 
 
-def assign(costs: np.ndarray, k_gate: float) -> list[tuple[int, int]]:
+def assign_pairs(costs: np.ndarray, max_pair_cost: float) -> list[tuple[int, int]]:
     """Reparto óptimo uno a uno entre detecciones (filas) y AIS (columnas).
 
     Pasos:
 
-    1. Los pares fuera de la barrera (``c > k_gate``) reciben ``COSTE_PROHIBIDO``.
-       Un par con ``c = k_gate`` es válido.
+    1. Los pares fuera de la barrera (``c > max_pair_cost``) reciben
+       ``FORBIDDEN_PAIR_COST``. Un par con ``c = max_pair_cost`` es válido.
     2. ``linear_sum_assignment`` (SciPy, equivalente al algoritmo húngaro)
-       busca el reparto de coste total mínimo. Admite matrices no cuadradas
-       (empareja min(n, m) filas) y vacías.
+       busca el reparto de menor coste total entre todos los posibles. Admite
+       matrices no cuadradas (empareja min(n, m) filas) y vacías.
     3. SciPy empareja todo lo que puede, aunque sea con coste prohibido. Esas
-       parejas forzadas (``c > k_gate``) se deshacen: sus dos miembros quedan
-       sin pareja.
+       parejas forzadas (``c > max_pair_cost``) se deshacen: sus dos miembros
+       quedan sin pareja.
 
-    Por qué ``COSTE_PROHIBIDO`` hace que se maximice primero el número de
+    Por qué ``FORBIDDEN_PAIR_COST`` hace que se maximice primero el número de
     parejas válidas: SciPy siempre forma min(n, m) parejas, así que cada pareja
     válida de más es una prohibida de menos y ahorra 1e6. La suma de todas
-    las parejas válidas no puede pasar de min(n, m) · k_gate (p. ej. 30 con 10
-    barcos), muy por debajo de 1e6; por tanto, nunca compensa cambiar una
-    pareja válida por otra prohibida para bajar el coste del resto. Entre
-    repartos con el mismo número de parejas válidas, gana el de menor coste.
+    las parejas válidas no puede pasar de min(n, m) · max_pair_cost: con la
+    barrera por defecto (3) harían falta más de 300.000 parejas para llegar a
+    1e6; por tanto, nunca compensa cambiar una pareja válida por otra
+    prohibida para bajar el coste del resto. Entre repartos con el mismo
+    número de parejas válidas, gana el de menor coste.
 
     Devuelve las parejas ``(i, j)`` válidas, ordenadas por fila ``i``.
     """
-    matriz = np.where(costs <= k_gate, costs, COSTE_PROHIBIDO)
-    filas, columnas = linear_sum_assignment(matriz)
-    parejas = []
-    for i, j in zip(filas, columnas):
-        if costs[i, j] <= k_gate:  # se deshacen las parejas forzadas
+    gated_costs = np.where(costs <= max_pair_cost, costs, FORBIDDEN_PAIR_COST)
+    detection_indices, ais_indices = linear_sum_assignment(gated_costs)
+    pairs = []
+    for detection_index, ais_index in zip(detection_indices, ais_indices):
+        # Se deshacen las parejas forzadas.
+        if costs[detection_index, ais_index] <= max_pair_cost:
             # int() convierte el entero de NumPy en un int normal de Python.
-            parejas.append((int(i), int(j)))
-    return parejas
+            pairs.append((int(detection_index), int(ais_index)))
+    return pairs
 
 
-def pair_notes(
-    i: int,
-    j: int,
+def build_pair_notes(
+    detection_index: int,
+    ais_index: int,
     costs: np.ndarray,
     ais_positions: Sequence[AISPosition],
     config: CorrelationConfig,
 ) -> list[str]:
-    """Motivos de ambigüedad de la pareja (detección i, AIS j). Vacía = compatible.
+    """Motivos de ambigüedad de una pareja (detección, AIS). Vacía = compatible.
 
     Se aplica después del reparto a cada pareja válida, con coste ``c₁``.
     Comprueba, en este orden:
 
-    1. **Alternativa cercana** (``NOTA_ALTERNATIVA``): otro AIS para la
-       detección (resto de la fila i) u otra detección para el AIS (resto de
-       la columna j), dentro de la barrera, con ``c₂ − c₁ < delta_ambiguedad``.
+    1. **Alternativa cercana** (``NOTE_CLOSE_ALTERNATIVE``): otro AIS para la
+       detección (resto de su fila) u otra detección para el AIS (resto de su
+       columna), dentro de la barrera, con ``c₂ − c₁ < ambiguity_margin``.
        La resta es con signo: una alternativa más barata que la pareja (el
        reparto global le dio a la detección su segunda opción) también cuenta.
-    2. **Cerca de la barrera** (``NOTA_BARRERA``): ``c₁ > k_borde``.
-    3. **AIS obsoleto** (``NOTA_OBSOLETO``): el AIS j es ``stale``.
+    2. **Cerca de la barrera** (``NOTE_NEAR_GATE``): ``c₁ > borderline_pair_cost``.
+    3. **AIS obsoleto** (``NOTE_STALE_AIS``): el AIS de la pareja tiene ``is_stale``.
 
     Aunque haya varias alternativas, la nota de alternativa aparece una vez.
     """
-    c1 = costs[i, j]
-    n_detecciones, n_ais = costs.shape
-    # Costes de las otras opciones: la propia pareja (i, j) no es alternativa.
-    alternativas = [costs[i, k] for k in range(n_ais) if k != j]
-    alternativas += [costs[l, j] for l in range(n_detecciones) if l != i]
+    pair_cost = costs[detection_index, ais_index]  # c₁ de la memoria
+    n_detections, n_ais = costs.shape
+    # Costes de las otras opciones: la propia pareja no es alternativa.
+    alternative_costs = [costs[detection_index, other_ais_index]
+                         for other_ais_index in range(n_ais) if other_ais_index != ais_index]
+    alternative_costs += [costs[other_detection_index, ais_index]
+                          for other_detection_index in range(n_detections)
+                          if other_detection_index != detection_index]
 
-    notas = []
-    if any(c2 <= config.k_gate and c2 - c1 < config.delta_ambiguedad
-           for c2 in alternativas):
-        notas.append(NOTA_ALTERNATIVA)
-    if c1 > config.k_borde:
-        notas.append(NOTA_BARRERA)
-    if ais_positions[j].is_stale:
-        notas.append(NOTA_OBSOLETO)
-    return notas
+    notes = []
+    # alternative_cost es c₂ de la memoria.
+    if any(alternative_cost <= config.max_pair_cost
+           and alternative_cost - pair_cost < config.ambiguity_margin
+           for alternative_cost in alternative_costs):
+        notes.append(NOTE_CLOSE_ALTERNATIVE)
+    if pair_cost > config.borderline_pair_cost:
+        notes.append(NOTE_NEAR_GATE)
+    if ais_positions[ais_index].is_stale:
+        notes.append(NOTE_STALE_AIS)
+    return notes
 
 
-def unpaired_ais_notes(ais: AISPosition, footprint: Footprint) -> list[str]:
+def build_unpaired_ais_notes(ais_position: AISPosition, footprint: Footprint) -> list[str]:
     """Notas de un AIS sin pareja con el centro dentro de la huella.
 
     Comprueba, en este orden:
 
-    1. **Obsoleto** (``NOTA_OBSOLETO_SIN_PAREJA``): el AIS es ``stale``; el
-       barco puede haberse movido y estar ya fuera de la foto.
-    2. **Cerca del borde** (``NOTA_BORDE``): el círculo de radio ``σ_ais``
-       cruza el borde, es decir, ``σ_ais > distancia al borde``. Si el círculo
-       solo toca el borde (σ igual a la distancia) no hay nota.
+    1. **Obsoleto** (``NOTE_STALE_UNPAIRED_AIS``): el AIS tiene ``is_stale``;
+       el barco puede haberse movido y estar ya fuera de la foto.
+    2. **Cerca del borde** (``NOTE_NEAR_IMAGE_EDGE``): el círculo de radio
+       ``σ_ais`` cruza el borde, es decir, ``σ_ais > distancia al borde``. Si el
+       círculo solo toca el borde (σ igual a la distancia) no hay nota.
 
     Solo admite AIS con el centro dentro de la huella (de los de fuera sin
     pareja no se informa): con uno de fuera, ``distance_to_edge_m`` lanza
     ValueError.
     """
-    notas = []
-    if ais.is_stale:
-        notas.append(NOTA_OBSOLETO_SIN_PAREJA)
-    if ais.sigma_m > footprint.distance_to_edge_m(ais.x_m, ais.y_m):
-        notas.append(NOTA_BORDE)
-    return notas
+    notes = []
+    if ais_position.is_stale:
+        notes.append(NOTE_STALE_UNPAIRED_AIS)
+    if ais_position.sigma_m > footprint.distance_to_edge_m(ais_position.x_m, ais_position.y_m):
+        notes.append(NOTE_NEAR_IMAGE_EDGE)
+    return notes
 
 
 def correlate(
@@ -244,110 +285,119 @@ def correlate(
       huella (borde incluido); si está fuera, no se informa.
     - ``candidates``: las otras opciones dentro de la barrera, por coste.
 
-    Orden de salida (determinista): parejas por ``det_id``, luego detecciones
-    sin AIS por ``det_id`` y luego AIS sin detección por MMSI.
+    Orden de salida (determinista): parejas por ``detection_id``, luego
+    detecciones sin AIS por ``detection_id`` y luego AIS sin detección por MMSI.
 
-    Lanza ValueError si hay ``det_id`` o MMSI repetidos.
+    Lanza ValueError si hay ``detection_id`` o MMSI repetidos.
     """
-    _exigir_unicos("det_id", [d.detection_id for d in detections])
-    _exigir_unicos("mmsi", [a.mmsi for a in ais_positions])
+    _require_unique("detection_id", [detection.detection_id for detection in detections])
+    _require_unique("mmsi", [ais_position.mmsi for ais_position in ais_positions])
 
     # Se ordena la entrada para que el resultado no dependa del orden en que
     # llegan los datos, ni siquiera en un empate de costes (SciPy desempata
-    # por posición en la matriz). Además, así las parejas salen por det_id.
-    detections = sorted(detections, key=lambda d: d.detection_id)
-    ais_positions = sorted(ais_positions, key=lambda a: a.mmsi)
+    # por posición en la matriz). Además, así las parejas salen por detection_id.
+    detections = sorted(detections, key=lambda detection: detection.detection_id)
+    ais_positions = sorted(ais_positions, key=lambda ais_position: ais_position.mmsi)
 
-    costs = cost_matrix(detections, ais_positions, config.fixed_scale_m)
-    parejas = assign(costs, config.k_gate)
+    costs = compute_cost_matrix(detections, ais_positions, config.fixed_scale_m)
+    pairs = assign_pairs(costs, config.max_pair_cost)
 
-    resultados = []
+    results = []
 
-    # 1. Parejas (ordenadas por det_id): compatibles o ambiguas.
-    for i, j in parejas:
-        d, a = detections[i], ais_positions[j]
-        notas = pair_notes(i, j, costs, ais_positions, config)
-        resultados.append(CorrelationResult(
-            category="ambigua" if notas else "compatible",
-            detection=d,
-            ais=a,
-            distance_m=_distancia_m(d, a),
-            normalized_cost=float(costs[i, j]),
-            candidates=_candidatos(i, j, costs, detections, ais_positions, config.k_gate),
-            note=SEPARADOR_NOTAS.join(notas),
+    # 1. Parejas (ordenadas por detection_id): compatibles o ambiguas.
+    for detection_index, ais_index in pairs:
+        detection, ais_position = detections[detection_index], ais_positions[ais_index]
+        notes = build_pair_notes(detection_index, ais_index, costs, ais_positions, config)
+        results.append(CorrelationResult(
+            category="ambigua" if notes else "compatible",
+            detection=detection,
+            ais=ais_position,
+            distance_m=_compute_distance_m(detection, ais_position),
+            normalized_cost=float(costs[detection_index, ais_index]),
+            candidates=_find_candidates(detection_index, ais_index, costs, detections,
+                                        ais_positions, config.max_pair_cost),
+            note=NOTE_SEPARATOR.join(notes),
         ))
 
-    filas_emparejadas = {i for i, _ in parejas}
-    columnas_emparejadas = {j for _, j in parejas}
+    paired_detection_indices = {detection_index for detection_index, _ in pairs}
+    paired_ais_indices = {ais_index for _, ais_index in pairs}
 
-    # 2. Detecciones sin pareja (por det_id): siempre se informan.
-    for i, d in enumerate(detections):
-        if i not in filas_emparejadas:
-            resultados.append(CorrelationResult(
+    # 2. Detecciones sin pareja (por detection_id): siempre se informan.
+    for detection_index, detection in enumerate(detections):
+        if detection_index not in paired_detection_indices:
+            results.append(CorrelationResult(
                 category="deteccion_sin_ais",
-                detection=d,
+                detection=detection,
                 ais=None,
                 distance_m=None,
                 normalized_cost=None,
-                candidates=_candidatos(i, None, costs, detections, ais_positions, config.k_gate),
+                candidates=_find_candidates(detection_index, None, costs, detections,
+                                            ais_positions, config.max_pair_cost),
             ))
 
     # 3. AIS sin pareja (por MMSI): solo los que tienen el centro en la huella.
-    for j, a in enumerate(ais_positions):
-        if j not in columnas_emparejadas and footprint.contains(a.x_m, a.y_m):
-            resultados.append(CorrelationResult(
+    for ais_index, ais_position in enumerate(ais_positions):
+        if (ais_index not in paired_ais_indices
+                and footprint.contains(ais_position.x_m, ais_position.y_m)):
+            results.append(CorrelationResult(
                 category="ais_sin_deteccion",
                 detection=None,
-                ais=a,
+                ais=ais_position,
                 distance_m=None,
                 normalized_cost=None,
-                candidates=_candidatos(None, j, costs, detections, ais_positions, config.k_gate),
-                note=SEPARADOR_NOTAS.join(unpaired_ais_notes(a, footprint)),
+                candidates=_find_candidates(None, ais_index, costs, detections,
+                                            ais_positions, config.max_pair_cost),
+                note=NOTE_SEPARATOR.join(build_unpaired_ais_notes(ais_position, footprint)),
             ))
 
-    return resultados
+    return results
 
 
-def _exigir_unicos(nombre: str, valores: list) -> None:
+def _require_unique(field_name: str, values: list) -> None:
     """Lanza ValueError si algún valor aparece más de una vez, y dice cuáles.
 
     Un MMSI repetido es un caso límite conocido: dos barcos con el mismo MMSI
     se funden al agrupar por MMSI. Aquí no se intenta adivinar cuál es cuál.
     """
-    repetidos = sorted({v for v in valores if valores.count(v) > 1})
-    _exigir(not repetidos, f"{nombre} repetido en la entrada: {repetidos}")
+    duplicates = sorted({value for value in values if values.count(value) > 1})
+    _require(not duplicates, f"{field_name} repetido en la entrada: {duplicates}")
 
 
-def _candidatos(
-    i: int | None,
-    j: int | None,
+def _find_candidates(
+    detection_index: int | None,
+    ais_index: int | None,
     costs: np.ndarray,
     detections: Sequence[GeoDetection],
     ais_positions: Sequence[AISPosition],
-    k_gate: float,
+    max_pair_cost: float,
 ) -> tuple[Candidate, ...]:
-    """Otras opciones dentro de la barrera (c <= k_gate), ordenadas por coste.
+    """Otras opciones dentro de la barrera (c <= max_pair_cost), ordenadas por coste.
 
-    - Si ``i`` tiene valor (hay detección): los AIS de la fila i, salvo la
-      columna j (su pareja, si la tiene).
-    - Si ``j`` tiene valor (hay AIS): las detecciones de la columna j, salvo
-      la fila i.
+    - Si ``detection_index`` tiene valor (hay detección): los AIS de su fila,
+      salvo la columna ``ais_index`` (su pareja, si la tiene).
+    - Si ``ais_index`` tiene valor (hay AIS): las detecciones de su columna,
+      salvo la fila ``detection_index``.
 
     Para una pareja se pasan los dos índices; para una detección sin pareja,
-    ``j = None``; para un AIS sin pareja, ``i = None``. Como ``k != None`` es
-    siempre cierto, con None no se excluye nada. ``sorted`` es estable: en un
-    empate de coste se mantiene el orden de inserción (AIS por MMSI y luego
-    detecciones por det_id), así que el resultado es determinista.
+    ``ais_index = None``; para un AIS sin pareja, ``detection_index = None``.
+    Como ``other_ais_index != None`` es siempre cierto, con None no se excluye
+    nada. ``sorted`` es estable: en un empate de coste se mantiene el orden de
+    inserción (AIS por MMSI y luego detecciones por detection_id), así que el
+    resultado es determinista.
     """
-    candidatos = []
-    if i is not None:
-        for k, a in enumerate(ais_positions):
-            if k != j and costs[i, k] <= k_gate:
-                candidatos.append(
-                    Candidate(detection=None, ais=a, normalized_cost=float(costs[i, k])))
-    if j is not None:
-        for l, d in enumerate(detections):
-            if l != i and costs[l, j] <= k_gate:
-                candidatos.append(
-                    Candidate(detection=d, ais=None, normalized_cost=float(costs[l, j])))
-    return tuple(sorted(candidatos, key=lambda c: c.normalized_cost))
+    candidates = []
+    if detection_index is not None:
+        for other_ais_index, ais_position in enumerate(ais_positions):
+            if (other_ais_index != ais_index
+                    and costs[detection_index, other_ais_index] <= max_pair_cost):
+                candidates.append(Candidate(
+                    detection=None, ais=ais_position,
+                    normalized_cost=float(costs[detection_index, other_ais_index])))
+    if ais_index is not None:
+        for other_detection_index, detection in enumerate(detections):
+            if (other_detection_index != detection_index
+                    and costs[other_detection_index, ais_index] <= max_pair_cost):
+                candidates.append(Candidate(
+                    detection=detection, ais=None,
+                    normalized_cost=float(costs[other_detection_index, ais_index])))
+    return tuple(sorted(candidates, key=lambda candidate: candidate.normalized_cost))

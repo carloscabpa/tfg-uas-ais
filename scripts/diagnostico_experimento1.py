@@ -106,8 +106,8 @@ def wrong_pair_origins(config_escenario: ScenarioConfig, config_ais: AISConfig,
 def main() -> None:
     """Imprime la tabla y el desglose de cada diagnóstico."""
     for nombre, (config_escenario, config_ais) in DIAGNOSTICOS.items():
-        barrera_m = exp1.CONFIG_CORRELACION.k_gate * exp1.fixed_scale_m(config_escenario,
-                                                                        config_ais)
+        barrera_m = (exp1.CONFIG_CORRELACION.max_pair_cost
+                     * exp1.fixed_scale_m(config_escenario, config_ais))
         print(f"\n=== {nombre} (barrera fija = {barrera_m:.3g} m) ===")
         for linea in run_diagnostic(config_escenario, config_ais, SEMILLAS):
             valores = "  ".join(

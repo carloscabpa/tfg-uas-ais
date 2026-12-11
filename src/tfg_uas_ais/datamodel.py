@@ -281,8 +281,8 @@ class CorrelationResult:
     En todas las categorías, ``note`` es ``""`` (sin nota) o un texto con
     contenido: nunca en blanco (solo espacios, tabuladores o saltos de línea).
 
-    Que el coste de una pareja no supere ``k_gate`` depende de la
-    configuración: lo garantiza el módulo de correlación, no este tipo.
+    Que el coste de una pareja no supere ``max_pair_cost`` (``CorrelationConfig``)
+    depende de la configuración: lo garantiza el módulo de correlación, no este tipo.
     """
 
     category: str  # una de CATEGORIES (los textos se quedan en español)

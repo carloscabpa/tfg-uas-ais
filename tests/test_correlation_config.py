@@ -17,58 +17,61 @@ CONFIG = CorrelationConfig()
 
 def test_valores_por_defecto():
     """Los valores por defecto son los validados en ARQUITECTURA (4.6)."""
-    assert CONFIG.k_gate == 3.0
-    assert CONFIG.delta_ambiguedad == 1.0
-    assert CONFIG.k_borde == 2.5
+    assert CONFIG.max_pair_cost == 3.0
+    assert CONFIG.ambiguity_margin == 1.0
+    assert CONFIG.borderline_pair_cost == 2.5
     assert CONFIG.fixed_scale_m is None  # por defecto, coste normalizado por σ
 
 
-@pytest.mark.parametrize("cambios", [
+@pytest.mark.parametrize("valid_changes", [
     {"fixed_scale_m": 10.0},    # modo de umbral fijo
-    {"delta_ambiguedad": 0.0},  # solo cuentan las alternativas más baratas
-    {"k_borde": 3.0},           # k_borde = k_gate: desactiva el criterio de barrera
-    {"k_gate": 0.1, "k_borde": 0.1},  # valores pequeños pero válidos
+    {"ambiguity_margin": 0.0},  # solo cuentan las alternativas más baratas
+    {"borderline_pair_cost": 3.0},  # igual a max_pair_cost: desactiva el criterio de barrera
+    {"max_pair_cost": 0.1, "borderline_pair_cost": 0.1},  # valores pequeños pero válidos
 ])
-def test_limites_validos(cambios):
+def test_limites_validos(valid_changes):
     """Los valores en el límite del intervalo válido se aceptan."""
-    replace(CONFIG, **cambios)  # no debe lanzar ninguna excepción
+    replace(CONFIG, **valid_changes)  # no debe lanzar ninguna excepción
 
 
-@pytest.mark.parametrize("valor", [0.0, -1.0, NAN, INF])
-def test_k_gate_no_valido(valor):
-    """k_gate debe ser finito y > 0."""
-    with pytest.raises(ValueError, match="k_gate"):
-        replace(CONFIG, k_gate=valor)
+@pytest.mark.parametrize("invalid_value", [0.0, -1.0, NAN, INF])
+def test_max_pair_cost_no_valido(invalid_value):
+    """max_pair_cost debe ser finito y > 0."""
+    with pytest.raises(ValueError, match="max_pair_cost"):
+        replace(CONFIG, max_pair_cost=invalid_value)
 
 
-@pytest.mark.parametrize("valor", [-0.1, NAN, INF])
-def test_delta_ambiguedad_no_valido(valor):
-    """delta_ambiguedad debe ser finito y >= 0."""
-    with pytest.raises(ValueError, match="delta_ambiguedad"):
-        replace(CONFIG, delta_ambiguedad=valor)
+@pytest.mark.parametrize("invalid_value", [-0.1, NAN, INF])
+def test_ambiguity_margin_no_valido(invalid_value):
+    """ambiguity_margin debe ser finito y >= 0."""
+    with pytest.raises(ValueError, match="ambiguity_margin"):
+        replace(CONFIG, ambiguity_margin=invalid_value)
 
 
-@pytest.mark.parametrize("valor", [0.0, -1.0, 3.1, NAN, INF])
-def test_k_borde_no_valido(valor):
-    """k_borde debe ser finito y cumplir 0 < k_borde <= k_gate (3,0 por defecto)."""
-    with pytest.raises(ValueError, match="k_borde"):
-        replace(CONFIG, k_borde=valor)
+@pytest.mark.parametrize("invalid_value", [0.0, -1.0, 3.1, NAN, INF])
+def test_borderline_pair_cost_no_valido(invalid_value):
+    """borderline_pair_cost debe ser finito y cumplir 0 < borderline_pair_cost <= max_pair_cost.
+
+    max_pair_cost vale 3,0 por defecto.
+    """
+    with pytest.raises(ValueError, match="borderline_pair_cost"):
+        replace(CONFIG, borderline_pair_cost=invalid_value)
 
 
-@pytest.mark.parametrize("valor", [0.0, -10.0, NAN, INF])
-def test_fixed_scale_m_no_valida(valor):
+@pytest.mark.parametrize("invalid_value", [0.0, -10.0, NAN, INF])
+def test_fixed_scale_m_no_valida(invalid_value):
     """fixed_scale_m debe ser None o finita y > 0 (con 0 se dividiría entre cero)."""
     with pytest.raises(ValueError, match="fixed_scale_m"):
-        replace(CONFIG, fixed_scale_m=valor)
+        replace(CONFIG, fixed_scale_m=invalid_value)
 
 
-def test_k_gate_menor_que_k_borde():
-    """Bajar k_gate por debajo de k_borde también se rechaza."""
-    with pytest.raises(ValueError, match="k_borde"):
-        replace(CONFIG, k_gate=2.0)
+def test_max_pair_cost_menor_que_borderline_pair_cost():
+    """Bajar max_pair_cost por debajo de borderline_pair_cost también se rechaza."""
+    with pytest.raises(ValueError, match="borderline_pair_cost"):
+        replace(CONFIG, max_pair_cost=2.0)
 
 
 def test_inmutable():
     """La configuración no se puede modificar una vez creada."""
     with pytest.raises(FrozenInstanceError):
-        CONFIG.k_gate = 5.0
+        CONFIG.max_pair_cost = 5.0

@@ -9,8 +9,9 @@ Los casos CP-01 a CP-18 los validó el autor el 16/11. Datos comunes a todos:
 - «Duda combinada 10 m»: σ de la detección 6 m y σ del AIS 8 m, porque
   √(6² + 8²) = √100 = 10 exacto (sin errores de redondeo). Así el coste
   normalizado es la distancia dividida entre 10.
-- Configuración por defecto: k_gate 3,0 · delta_ambiguedad 1,0 · k_borde 2,5.
-- Las σ y ``stale`` se fijan a mano: aquí se prueba la correlación, no la
+- Configuración por defecto: max_pair_cost 3,0 · ambiguity_margin 1,0 ·
+  borderline_pair_cost 2,5.
+- Las σ e ``is_stale`` se fijan a mano: aquí se prueba la correlación, no la
   estimación AIS.
 """
 
@@ -23,183 +24,199 @@ import numpy as np
 import pytest
 
 from tfg_uas_ais.correlation.correlate import (
-    NOTA_ALTERNATIVA,
-    NOTA_BARRERA,
-    NOTA_BORDE,
-    NOTA_OBSOLETO,
-    NOTA_OBSOLETO_SIN_PAREJA,
-    SEPARADOR_NOTAS,
+    NOTE_CLOSE_ALTERNATIVE,
+    NOTE_NEAR_GATE,
+    NOTE_NEAR_IMAGE_EDGE,
+    NOTE_SEPARATOR,
+    NOTE_STALE_AIS,
+    NOTE_STALE_UNPAIRED_AIS,
     CorrelationConfig,
-    assign,
+    assign_pairs,
+    build_pair_notes,
+    build_unpaired_ais_notes,
+    compute_cost_matrix,
     correlate,
-    cost_matrix,
-    pair_notes,
-    unpaired_ais_notes,
 )
 from tfg_uas_ais.datamodel import AISPosition, Footprint, GeoDetection
 
-T = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)  # instante de la imagen
-HUELLA = Footprint(east_extent_m=200.0, north_extent_m=150.0)
+IMAGE_TIMESTAMP_UTC = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)  # instante de la imagen
+FOOTPRINT = Footprint(east_extent_m=200.0, north_extent_m=150.0)
 CONFIG = CorrelationConfig()
 
-SIGMA_DET = 6.0  # m, σ de la detección en la «duda combinada 10 m»
-SIGMA_AIS = 8.0  # m, σ del AIS en la «duda combinada 10 m»
+DETECTION_SIGMA_M = 6.0  # m, σ de la detección en la «duda combinada 10 m»
+AIS_SIGMA_M = 8.0  # m, σ del AIS en la «duda combinada 10 m»
 
 # MMSI de los casos (prefijo 224 de España).
-A1 = 224000001
-A2 = 224000002
-A3 = 224000003
-A4 = 224000004
+MMSI_A1 = 224000001
+MMSI_A2 = 224000002
+MMSI_A3 = 224000003
+MMSI_A4 = 224000004
 
 
 # --- Funciones auxiliares ----------------------------------------------------------
 
 
-def det(det_id, x, y, sigma):
-    """Crea una detección en (x, y) con incertidumbre sigma."""
-    return GeoDetection(detection_id=det_id, x_m=x, y_m=y, sigma_m=sigma)
+def make_detection(detection_id, x_m, y_m, sigma_m):
+    """Crea una detección en (x_m, y_m) con incertidumbre sigma_m."""
+    return GeoDetection(detection_id=detection_id, x_m=x_m, y_m=y_m, sigma_m=sigma_m)
 
 
-def ais(mmsi, x, y, sigma, age_s=5, stale=False):
-    """Crea una posición AIS en (x, y) con incertidumbre sigma, edad y stale dados.
+def make_ais_position(mmsi, x_m, y_m, sigma_m, age_s=5, is_stale=False):
+    """Crea una posición AIS en (x_m, y_m) con incertidumbre sigma_m, edad e is_stale dados.
 
     Velocidad, rumbo, clase y eslora no influyen en la correlación: se fijan.
     """
     return AISPosition(
-        mmsi=mmsi, x_m=x, y_m=y, sigma_m=sigma,
+        mmsi=mmsi, x_m=x_m, y_m=y_m, sigma_m=sigma_m,
         sog_mps=0.0, cog_deg=0.0, ais_class="A", length_m=None,
-        message_timestamp_utc=T - timedelta(seconds=age_s), age_s=age_s,
-        is_stale=stale, is_extrapolated=age_s > 0,
+        message_timestamp_utc=IMAGE_TIMESTAMP_UTC - timedelta(seconds=age_s), age_s=age_s,
+        is_stale=is_stale, is_extrapolated=age_s > 0,
     )
 
 
-def correlar(detecciones, posiciones):
+def correlate_test_case(detections, ais_positions):
     """Llama a correlate con la huella y la configuración de los casos."""
-    return correlate(detecciones, posiciones, HUELLA, CONFIG)
+    return correlate(detections, ais_positions, FOOTPRINT, CONFIG)
 
 
-def coste(d, a):
+def compute_expected_cost(detection, ais_position):
     """Coste normalizado calculado aquí, aparte, para comprobar los datos del caso."""
-    return math.hypot(d.x_m - a.x_m, d.y_m - a.y_m) / math.sqrt(d.sigma_m**2 + a.sigma_m**2)
+    return (math.hypot(detection.x_m - ais_position.x_m, detection.y_m - ais_position.y_m)
+            / math.sqrt(detection.sigma_m**2 + ais_position.sigma_m**2))
 
 
-def resumen(resultados):
-    """Cuenta los resultados como (categoría, det_id o None, mmsi o None).
+def summarize_unordered(results):
+    """Cuenta los resultados como (categoría, detection_id o None, mmsi o None).
 
     Counter cuenta cuántas veces aparece cada elemento; comparar dos Counter
     es comparar los resultados sin que importe su orden, pero sí cuántos hay.
     """
     return Counter(
-        (r.category,
-         r.detection.detection_id if r.detection else None,
-         r.ais.mmsi if r.ais else None)
-        for r in resultados
+        (result.category,
+         result.detection.detection_id if result.detection else None,
+         result.ais.mmsi if result.ais else None)
+        for result in results
     )
 
 
-def buscar(resultados, det_id=None, mmsi=None):
+def find_result(results, detection_id=None, mmsi=None):
     """Devuelve el único resultado con esa detección y ese AIS (None = sin él)."""
-    encontrados = [
-        r for r in resultados
-        if (r.detection.detection_id if r.detection else None) == det_id
-        and (r.ais.mmsi if r.ais else None) == mmsi
+    found_results = [
+        result for result in results
+        if (result.detection.detection_id if result.detection else None) == detection_id
+        and (result.ais.mmsi if result.ais else None) == mmsi
     ]
-    assert len(encontrados) == 1, f"se esperaba un resultado ({det_id}, {mmsi})"
-    return encontrados[0]
+    assert len(found_results) == 1, f"se esperaba un resultado ({detection_id}, {mmsi})"
+    return found_results[0]
 
 
-def motivos(nota):
-    """Motivos de una nota: la separa por SEPARADOR_NOTAS y quita los detalles tras «:»."""
-    if not nota:
+def split_note_reasons(note):
+    """Motivos de una nota, como conjunto: la separa por NOTE_SEPARATOR.
+
+    Las notas no llevan detalles (las alternativas, con su coste, están en
+    ``candidates``), así que cada trozo es un motivo completo. Una nota vacía
+    no tiene motivos.
+    """
+    if not note:
         return set()
-    return {parte.split(":")[0] for parte in nota.split(SEPARADOR_NOTAS)}
+    return set(note.split(NOTE_SEPARATOR))
 
 
-def ids_candidatos(resultado):
-    """Identificadores de los candidatos, en su orden: det_id o mmsi."""
-    return [c.detection.detection_id if c.detection else c.ais.mmsi for c in resultado.candidates]
+def list_candidate_ids(result):
+    """Identificadores de los candidatos, en su orden: detection_id o mmsi."""
+    return [candidate.detection.detection_id if candidate.detection else candidate.ais.mmsi
+            for candidate in result.candidates]
 
 
 # --- Paso 1: matriz de costes --------------------------------------------------------
 
 
-def test_cost_matrix_valores_y_orden():
+def test_compute_cost_matrix_valores_y_orden():
     """Fila i = detección i, columna j = AIS j; con duda 10, coste = distancia / 10.
 
     Se usan 2 detecciones y 3 AIS (matriz no cuadrada) para que una matriz
     traspuesta o con filas y columnas cambiadas no pase el test.
     """
-    detecciones = [det("D1", 0, 0, SIGMA_DET), det("D2", 10, 0, SIGMA_DET)]
-    posiciones = [ais(A1, 0, 0, SIGMA_AIS), ais(A2, 30, 40, SIGMA_AIS),
-                  ais(224000003, 10, 0, SIGMA_AIS)]
+    detections = [make_detection("D1", 0, 0, DETECTION_SIGMA_M),
+                  make_detection("D2", 10, 0, DETECTION_SIGMA_M)]
+    ais_positions = [make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M),
+                     make_ais_position(MMSI_A2, 30, 40, AIS_SIGMA_M),
+                     make_ais_position(224000003, 10, 0, AIS_SIGMA_M)]
 
-    costes = cost_matrix(detecciones, posiciones)
+    costs = compute_cost_matrix(detections, ais_positions)
 
-    esperado = np.array([
+    expected_costs = np.array([
         [0.0, 5.0, 1.0],                     # D1: 0 m, 50 m (30-40-50), 10 m
         [1.0, math.sqrt(20**2 + 40**2) / 10, 0.0],  # D2: 10 m, ≈44,7 m, 0 m
     ])
-    assert costes.shape == (2, 3)
-    np.testing.assert_allclose(costes, esperado)
+    assert costs.shape == (2, 3)
+    np.testing.assert_allclose(costs, expected_costs)
 
 
-def test_cost_matrix_combina_las_sigmas_en_cuadratura():
+def test_compute_cost_matrix_combina_las_sigmas_en_cuadratura():
     """σ_det 3 y σ_ais 4 dan una duda de 5 (no 7, la suma, ni 3 o 4 por separado).
 
     A 10 m de distancia el coste debe ser 10 / 5 = 2,0.
     """
-    costes = cost_matrix([det("D1", 0, 0, 3)], [ais(A1, 6, 8, 4)])  # 6-8-10
-    assert costes[0, 0] == pytest.approx(2.0)
+    costs = compute_cost_matrix([make_detection("D1", 0, 0, 3)],
+                                [make_ais_position(MMSI_A1, 6, 8, 4)])  # 6-8-10
+    assert costs[0, 0] == pytest.approx(2.0)
 
 
-@pytest.mark.parametrize("n, m", [(0, 2), (2, 0), (0, 0)])
-def test_cost_matrix_listas_vacias(n, m):
+@pytest.mark.parametrize("n_detections, n_ais", [(0, 2), (2, 0), (0, 0)])
+def test_compute_cost_matrix_listas_vacias(n_detections, n_ais):
     """Con una lista vacía, la matriz conserva su forma (n, m) con 0 filas o columnas."""
-    detecciones = [det(f"D{i}", 10 * i, 0, SIGMA_DET) for i in range(n)]
-    posiciones = [ais(A1 + j, 10 * j, 0, SIGMA_AIS) for j in range(m)]
-    assert cost_matrix(detecciones, posiciones).shape == (n, m)
+    detections = [make_detection(f"D{detection_index}", 10 * detection_index, 0,
+                                 DETECTION_SIGMA_M)
+                  for detection_index in range(n_detections)]
+    ais_positions = [make_ais_position(MMSI_A1 + ais_index, 10 * ais_index, 0, AIS_SIGMA_M)
+                     for ais_index in range(n_ais)]
+    assert compute_cost_matrix(detections, ais_positions).shape == (n_detections, n_ais)
 
 
-def test_cost_matrix_escala_fija_ignora_las_sigmas():
+def test_compute_cost_matrix_escala_fija_ignora_las_sigmas():
     """Con fixed_scale_m = 10, a 10 m el coste es 1,0 (con σ 3 y 4 sería 2,0)."""
-    detecciones, posiciones = [det("D1", 0, 0, 3)], [ais(A1, 6, 8, 4)]  # 6-8-10
-    assert cost_matrix(detecciones, posiciones)[0, 0] == pytest.approx(2.0)
-    assert cost_matrix(detecciones, posiciones, fixed_scale_m=10.0)[0, 0] == pytest.approx(1.0)
+    detections = [make_detection("D1", 0, 0, 3)]
+    ais_positions = [make_ais_position(MMSI_A1, 6, 8, 4)]  # 6-8-10
+    assert compute_cost_matrix(detections, ais_positions)[0, 0] == pytest.approx(2.0)
+    assert (compute_cost_matrix(detections, ais_positions, fixed_scale_m=10.0)[0, 0]
+            == pytest.approx(1.0))
 
 
-def test_cost_matrix_acepta_tuplas():
-    """estimate_positions devuelve una tupla: cost_matrix debe aceptarla igual que una lista."""
-    costes = cost_matrix((det("D1", 0, 0, SIGMA_DET),), (ais(A1, 10, 0, SIGMA_AIS),))
-    assert costes[0, 0] == pytest.approx(1.0)
+def test_compute_cost_matrix_acepta_tuplas():
+    """estimate_positions devuelve una tupla: compute_cost_matrix debe aceptarla como una lista."""
+    costs = compute_cost_matrix((make_detection("D1", 0, 0, DETECTION_SIGMA_M),),
+                                (make_ais_position(MMSI_A1, 10, 0, AIS_SIGMA_M),))
+    assert costs[0, 0] == pytest.approx(1.0)
 
 
 # --- Paso 2: reparto con barrera -----------------------------------------------------
-K_GATE = CONFIG.k_gate  # 3,0
+MAX_PAIR_COST = CONFIG.max_pair_cost  # 3,0
 
 
-@pytest.mark.parametrize("coste, esperado", [
+@pytest.mark.parametrize("pair_cost, expected_pairs", [
     (0.5, [(0, 0)]),   # dentro de la barrera
-    (3.0, [(0, 0)]),   # justo en la barrera: válido (solo se excluye c > k_gate)
+    (3.0, [(0, 0)]),   # justo en la barrera: válido (solo se excluye c > max_pair_cost)
     (3.01, []),        # justo fuera: la pareja forzada se deshace
     (7.1, []),         # muy fuera (como CP-02)
 ])
-def test_assign_un_par(coste, esperado):
-    """Con un solo par, se empareja si y solo si c <= k_gate."""
-    assert assign(np.array([[coste]]), K_GATE) == esperado
+def test_assign_pairs_un_par(pair_cost, expected_pairs):
+    """Con un solo par, se empareja si y solo si c <= max_pair_cost."""
+    assert assign_pairs(np.array([[pair_cost]]), MAX_PAIR_COST) == expected_pairs
 
 
-def test_assign_reparto_global_no_voraz():
+def test_assign_pairs_reparto_global_no_voraz():
     """Matriz de CP-03: el par más barato (0,0) no entra en el reparto óptimo.
 
     Un reparto voraz cogería (0,0) con coste 1,0 y dejaría la fila 1 sin
     pareja válida (3,2 > 3). El óptimo es (0,1) + (1,0), con coste 2,3.
     """
-    costes = np.array([[1.0, 1.2],
-                       [1.1, 3.2]])
-    assert assign(costes, K_GATE) == [(0, 1), (1, 0)]
+    costs = np.array([[1.0, 1.2],
+                      [1.1, 3.2]])
+    assert assign_pairs(costs, MAX_PAIR_COST) == [(0, 1), (1, 0)]
 
 
-def test_assign_maximiza_primero_las_parejas_validas():
+def test_assign_pairs_maximiza_primero_las_parejas_validas():
     """Dos parejas válidas valen más que una sola más barata.
 
     Con los costes tal cual, la diagonal suma 4,0 y la cruzada 5,8: SciPy
@@ -208,180 +225,195 @@ def test_assign_maximiza_primero_las_parejas_validas():
     cruzada, con dos parejas válidas. Este test falla si se le pasan a SciPy
     los costes sin el coste prohibido.
     """
-    costes = np.array([[0.0, 2.9],
-                       [2.9, 4.0]])
-    assert assign(costes, K_GATE) == [(0, 1), (1, 0)]
+    costs = np.array([[0.0, 2.9],
+                      [2.9, 4.0]])
+    assert assign_pairs(costs, MAX_PAIR_COST) == [(0, 1), (1, 0)]
 
 
-def test_assign_ninguna_pareja_valida():
+def test_assign_pairs_ninguna_pareja_valida():
     """Si todos los pares están fuera de la barrera, no hay ninguna pareja."""
-    costes = np.array([[5.0, 6.0],
-                       [7.0, 8.0]])
-    assert assign(costes, K_GATE) == []
+    costs = np.array([[5.0, 6.0],
+                      [7.0, 8.0]])
+    assert assign_pairs(costs, MAX_PAIR_COST) == []
 
 
-@pytest.mark.parametrize("costes, esperado", [
+@pytest.mark.parametrize("costs, expected_pairs", [
     (np.array([[5.0, 0.5, 2.0]]), [(0, 1)]),        # 1 detección, 3 AIS
     (np.array([[5.0], [0.5], [2.0]]), [(1, 0)]),    # 3 detecciones, 1 AIS
 ])
-def test_assign_matriz_no_cuadrada(costes, esperado):
+def test_assign_pairs_matriz_no_cuadrada(costs, expected_pairs):
     """Con más AIS que detecciones (o al revés) se elige el par más barato."""
-    assert assign(costes, K_GATE) == esperado
+    assert assign_pairs(costs, MAX_PAIR_COST) == expected_pairs
 
 
-@pytest.mark.parametrize("forma", [(0, 2), (2, 0), (0, 0)])
-def test_assign_matriz_vacia(forma):
+@pytest.mark.parametrize("shape", [(0, 2), (2, 0), (0, 0)])
+def test_assign_pairs_matriz_vacia(shape):
     """Sin detecciones o sin AIS, no hay parejas (y no se lanza ningún error)."""
-    assert assign(np.zeros(forma), K_GATE) == []
+    assert assign_pairs(np.zeros(shape), MAX_PAIR_COST) == []
 
 
-def test_assign_devuelve_enteros_de_python_ordenados_por_fila():
+def test_assign_pairs_devuelve_enteros_de_python_ordenados_por_fila():
     """Las parejas son tuplas de int (no enteros de NumPy), ordenadas por fila."""
-    costes = np.array([[9.0, 0.1, 9.0],
-                       [0.2, 9.0, 9.0],
-                       [9.0, 9.0, 0.3]])
-    parejas = assign(costes, K_GATE)
-    assert parejas == [(0, 1), (1, 0), (2, 2)]
-    assert all(type(i) is int and type(j) is int for i, j in parejas)
+    costs = np.array([[9.0, 0.1, 9.0],
+                      [0.2, 9.0, 9.0],
+                      [9.0, 9.0, 0.3]])
+    pairs = assign_pairs(costs, MAX_PAIR_COST)
+    assert pairs == [(0, 1), (1, 0), (2, 2)]
+    assert all(type(detection_index) is int and type(ais_index) is int
+               for detection_index, ais_index in pairs)
 
 
 # --- Paso 3: criterio de ambigüedad de una pareja ------------------------------------
 # Las matrices de coste se escriben a mano: aquí solo importa el criterio.
 
 
-def lista_ais(m, obsoleto=None):
-    """m posiciones AIS (columnas de la matriz); la de índice `obsoleto` es stale."""
-    return [ais(A1 + j, 0, 0, SIGMA_AIS, stale=(j == obsoleto)) for j in range(m)]
+def make_ais_list(count, stale_index=None):
+    """count posiciones AIS (columnas de la matriz); la de índice stale_index tiene is_stale."""
+    return [make_ais_position(MMSI_A1 + ais_index, 0, 0, AIS_SIGMA_M,
+                              is_stale=(ais_index == stale_index))
+            for ais_index in range(count)]
 
 
-def notas_de(costes, i=0, j=0, config=CONFIG, obsoleto=None):
-    """Llama a pair_notes con una matriz escrita a mano."""
-    costes = np.array(costes)
-    return pair_notes(i, j, costes, lista_ais(costes.shape[1], obsoleto), config)
+def compute_pair_notes_for(costs, detection_index=0, ais_index=0, config=CONFIG,
+                           stale_index=None):
+    """Llama a build_pair_notes con una matriz escrita a mano."""
+    costs = np.array(costs)
+    return build_pair_notes(detection_index, ais_index, costs,
+                            make_ais_list(costs.shape[1], stale_index), config)
 
 
-def test_pair_notes_sin_motivos():
+def test_build_pair_notes_sin_motivos():
     """Pareja barata y alternativa claramente peor (1,5 más): compatible."""
-    assert notas_de([[0.5, 2.0]]) == []
+    assert compute_pair_notes_for([[0.5, 2.0]]) == []
 
 
-def test_pair_notes_la_propia_pareja_no_es_alternativa():
+def test_build_pair_notes_la_propia_pareja_no_es_alternativa():
     """Con un solo par no hay alternativas (si contase, 0,5 − 0,5 = 0 < 1 sería ambigua)."""
-    assert notas_de([[0.5]]) == []
+    assert compute_pair_notes_for([[0.5]]) == []
 
 
-@pytest.mark.parametrize("costes, i, j, esperado", [
-    ([[1.0, 1.6]], 0, 0, [NOTA_ALTERNATIVA]),             # otro AIS para la detección
-    ([[1.0], [1.6]], 0, 0, [NOTA_ALTERNATIVA]),           # otra detección para el AIS
-    ([[2.0, 0.5]], 0, 0, [NOTA_ALTERNATIVA]),             # alternativa más barata (CP-18)
-    ([[0.5, 1.5]], 0, 0, []),                             # diferencia = delta: no cuenta
-    ([[2.4, 3.0]], 0, 0, [NOTA_ALTERNATIVA]),             # alternativa justo en la barrera
-    ([[2.4, 3.1]], 0, 0, []),                             # alternativa fuera de la barrera
-    ([[1.0, 1.2], [1.1, 3.2]], 0, 1, [NOTA_ALTERNATIVA]),  # CP-03: D1–A2, alternativa A1
-    ([[1.0, 1.2], [1.1, 3.2]], 1, 0, [NOTA_ALTERNATIVA]),  # CP-03: D2–A1, alternativa D1
-    ([[0.5, 9.0], [9.0, 0.6]], 0, 0, []),                 # 0,6 está en otra fila y columna
+@pytest.mark.parametrize("costs, detection_index, ais_index, expected_notes", [
+    ([[1.0, 1.6]], 0, 0, [NOTE_CLOSE_ALTERNATIVE]),             # otro AIS para la detección
+    ([[1.0], [1.6]], 0, 0, [NOTE_CLOSE_ALTERNATIVE]),           # otra detección para el AIS
+    ([[2.0, 0.5]], 0, 0, [NOTE_CLOSE_ALTERNATIVE]),             # alternativa más barata (CP-18)
+    ([[0.5, 1.5]], 0, 0, []),                                   # diferencia = margen: no cuenta
+    ([[2.4, 3.0]], 0, 0, [NOTE_CLOSE_ALTERNATIVE]),             # alternativa justo en la barrera
+    ([[2.4, 3.1]], 0, 0, []),                                   # alternativa fuera de la barrera
+    ([[1.0, 1.2], [1.1, 3.2]], 0, 1, [NOTE_CLOSE_ALTERNATIVE]),  # CP-03: D1–A2, alternativa A1
+    ([[1.0, 1.2], [1.1, 3.2]], 1, 0, [NOTE_CLOSE_ALTERNATIVE]),  # CP-03: D2–A1, alternativa D1
+    ([[0.5, 9.0], [9.0, 0.6]], 0, 0, []),                       # 0,6 está en otra fila y columna
 ], ids=["otro_ais", "otra_deteccion", "mas_barata", "diferencia_igual_a_delta",
         "alternativa_en_la_barrera", "alternativa_fuera_de_barrera",
         "cp03_d1_a2", "cp03_d2_a1", "solo_su_fila_y_columna"])
-def test_pair_notes_alternativa(costes, i, j, esperado):
+def test_build_pair_notes_alternativa(costs, detection_index, ais_index, expected_notes):
     """Cuentan las alternativas de su fila y su columna, dentro de la barrera, con c₂ − c₁ < 1."""
-    assert notas_de(costes, i, j) == esperado
+    assert compute_pair_notes_for(costs, detection_index, ais_index) == expected_notes
 
 
-@pytest.mark.parametrize("coste, esperado", [
-    (2.5, []),               # igual a k_borde: no basta (c₁ > k_borde)
-    (2.7, [NOTA_BARRERA]),   # como CP-05
-    (3.0, [NOTA_BARRERA]),   # en la propia barrera (como CP-14)
+@pytest.mark.parametrize("pair_cost, expected_notes", [
+    (2.5, []),                 # igual a borderline_pair_cost: no basta (c₁ > 2,5)
+    (2.7, [NOTE_NEAR_GATE]),   # como CP-05
+    (3.0, [NOTE_NEAR_GATE]),   # en la propia barrera (como CP-14)
 ])
-def test_pair_notes_cerca_de_la_barrera(coste, esperado):
-    """Una pareja con c₁ > k_borde (2,5) es ambigua por estar cerca de la barrera."""
-    assert notas_de([[coste]]) == esperado
+def test_build_pair_notes_cerca_de_la_barrera(pair_cost, expected_notes):
+    """Una pareja con c₁ > borderline_pair_cost (2,5) es ambigua: está cerca de la barrera."""
+    assert compute_pair_notes_for([[pair_cost]]) == expected_notes
 
 
-def test_pair_notes_ais_obsoleto():
-    """Una pareja barata con AIS stale es ambigua (como CP-06)."""
-    assert notas_de([[0.5]], obsoleto=0) == [NOTA_OBSOLETO]
+def test_build_pair_notes_ais_obsoleto():
+    """Una pareja barata con AIS obsoleto (is_stale) es ambigua (como CP-06)."""
+    assert compute_pair_notes_for([[0.5]], stale_index=0) == [NOTE_STALE_AIS]
 
 
-def test_pair_notes_solo_mira_su_propio_ais():
-    """Que otro AIS (columna 1, no emparejado aquí) sea stale no afecta a la pareja."""
-    assert notas_de([[0.5, 9.0]], obsoleto=1) == []
+def test_build_pair_notes_solo_mira_su_propio_ais():
+    """Que otro AIS (columna 1, no emparejado aquí) sea obsoleto no afecta a la pareja."""
+    assert compute_pair_notes_for([[0.5, 9.0]], stale_index=1) == []
 
 
-def test_pair_notes_varios_motivos_en_orden():
+def test_build_pair_notes_varios_motivos_en_orden():
     """Si se cumplen los tres criterios, salen los tres en orden: alternativa, barrera, obsoleto."""
-    assert notas_de([[2.7, 3.0]], obsoleto=0) == [NOTA_ALTERNATIVA, NOTA_BARRERA, NOTA_OBSOLETO]
+    assert compute_pair_notes_for([[2.7, 3.0]], stale_index=0) == [
+        NOTE_CLOSE_ALTERNATIVE, NOTE_NEAR_GATE, NOTE_STALE_AIS]
 
 
-@pytest.mark.parametrize("costes, esperado", [
-    ([[1.0, 1.0]], []),                   # empate: 0 < 0 es falso
-    ([[1.0, 0.5]], [NOTA_ALTERNATIVA]),   # más barata: −0,5 < 0 (regla con signo)
+@pytest.mark.parametrize("costs, expected_notes", [
+    ([[1.0, 1.0]], []),                         # empate: 0 < 0 es falso
+    ([[1.0, 0.5]], [NOTE_CLOSE_ALTERNATIVE]),   # más barata: −0,5 < 0 (regla con signo)
 ])
-def test_pair_notes_delta_cero(costes, esperado):
-    """Con delta_ambiguedad = 0 solo cuentan las alternativas estrictamente más baratas."""
-    assert notas_de(costes, config=replace(CONFIG, delta_ambiguedad=0.0)) == esperado
+def test_build_pair_notes_ambiguity_margin_cero(costs, expected_notes):
+    """Con ambiguity_margin = 0 solo cuentan las alternativas estrictamente más baratas."""
+    assert compute_pair_notes_for(costs, config=replace(CONFIG, ambiguity_margin=0.0)) == (
+        expected_notes)
 
 
-def test_pair_notes_k_borde_igual_a_k_gate():
-    """Con k_borde = k_gate el criterio de barrera queda desactivado (c₁ ≤ k_gate siempre)."""
-    assert notas_de([[3.0]], config=replace(CONFIG, k_borde=3.0)) == []
+def test_build_pair_notes_borderline_pair_cost_igual_a_max_pair_cost():
+    """Con borderline_pair_cost = max_pair_cost el criterio de barrera queda desactivado.
+
+    (c₁ ≤ max_pair_cost siempre.)
+    """
+    assert compute_pair_notes_for([[3.0]], config=replace(CONFIG, borderline_pair_cost=3.0)) == []
 
 
 # --- Paso 4: notas de un AIS sin pareja ----------------------------------------------
 # Huella de los casos: x en [−100, 100], y en [−75, 75].
 
 
-@pytest.mark.parametrize("x, y, sigma, stale, esperado", [
-    (0, 0, 8, False, []),                          # centro, reciente (como CP-08)
-    (0, 0, 8, True, [NOTA_OBSOLETO_SIN_PAREJA]),   # centro, obsoleto
-    (95, 0, 20, False, [NOTA_BORDE]),              # 5 m al borde < σ 20 (CP-11 b)
-    (92, 0, 8, False, []),                         # σ = distancia (8 m): solo toca, sin nota
-    (92, 0, 8.5, False, [NOTA_BORDE]),             # σ apenas mayor que la distancia: cruza
-    (0, 70, 8, False, [NOTA_BORDE]),               # cerca del borde de arriba: 5 m < 8
-    (100, 0, 8, False, [NOTA_BORDE]),              # centro sobre el borde: distancia 0
-    (0, 0, 130, True, [NOTA_OBSOLETO_SIN_PAREJA, NOTA_BORDE]),  # CP-10: los dos, en orden
+@pytest.mark.parametrize("x_m, y_m, sigma_m, is_stale, expected_notes", [
+    (0, 0, 8, False, []),                                 # centro, reciente (como CP-08)
+    (0, 0, 8, True, [NOTE_STALE_UNPAIRED_AIS]),           # centro, obsoleto
+    (95, 0, 20, False, [NOTE_NEAR_IMAGE_EDGE]),           # 5 m al borde < σ 20 (CP-11 b)
+    (92, 0, 8, False, []),                                # σ = distancia (8 m): solo toca
+    (92, 0, 8.5, False, [NOTE_NEAR_IMAGE_EDGE]),          # σ apenas mayor que la distancia
+    (0, 70, 8, False, [NOTE_NEAR_IMAGE_EDGE]),            # cerca del borde de arriba: 5 m < 8
+    (100, 0, 8, False, [NOTE_NEAR_IMAGE_EDGE]),           # centro sobre el borde: distancia 0
+    (0, 0, 130, True, [NOTE_STALE_UNPAIRED_AIS, NOTE_NEAR_IMAGE_EDGE]),  # CP-10: los dos
 ], ids=["reciente_en_el_centro", "obsoleto", "cerca_del_borde", "sigma_igual_a_distancia",
         "sigma_mayor_que_distancia", "cerca_del_borde_norte", "sobre_el_borde", "cp10"])
-def test_unpaired_ais_notes(x, y, sigma, stale, esperado):
-    """Nota de obsoleto si es stale; nota de borde si σ > distancia al borde."""
-    assert unpaired_ais_notes(ais(A1, x, y, sigma, stale=stale), HUELLA) == esperado
+def test_build_unpaired_ais_notes_obsoleto_y_borde(x_m, y_m, sigma_m, is_stale, expected_notes):
+    """Nota de obsoleto si tiene is_stale; nota de borde si σ > distancia al borde."""
+    ais_position = make_ais_position(MMSI_A1, x_m, y_m, sigma_m, is_stale=is_stale)
+    assert build_unpaired_ais_notes(ais_position, FOOTPRINT) == expected_notes
 
 
-def test_unpaired_ais_notes_centro_fuera():
+def test_build_unpaired_ais_notes_centro_fuera():
     """Un AIS con el centro fuera no debe llegar aquí: se lanza ValueError."""
     with pytest.raises(ValueError):
-        unpaired_ais_notes(ais(A1, 105, 0, 20), HUELLA)
+        build_unpaired_ais_notes(make_ais_position(MMSI_A1, 105, 0, 20), FOOTPRINT)
 
 
 # --- Paso 5: correlate (lo que no cubren los casos CP) -------------------------------
 
 
-def en_orden(resultados):
-    """Lista (no Counter) de (categoría, det_id, mmsi): aquí sí importa el orden."""
-    return [(r.category,
-             r.detection.detection_id if r.detection else None,
-             r.ais.mmsi if r.ais else None) for r in resultados]
+def summarize_in_order(results):
+    """Lista (no Counter) de (categoría, detection_id, mmsi): aquí sí importa el orden."""
+    return [(result.category,
+             result.detection.detection_id if result.detection else None,
+             result.ais.mmsi if result.ais else None) for result in results]
 
 
 def test_correlate_orden_de_salida():
-    """Parejas por det_id, luego detecciones sin AIS por det_id, luego AIS por MMSI.
+    """Parejas por detection_id, luego detecciones sin AIS por detection_id, luego AIS por MMSI.
 
     La entrada llega desordenada y las parejas se cruzan (D1–A3, D3–A1) para
-    que ordenar por MMSI en lugar de por det_id no pase el test. Todos los
-    puntos están a más de 30 m de los demás salvo sus parejas (a 5 m).
+    que ordenar por MMSI en lugar de por detection_id no pase el test. Todos
+    los puntos están a más de 30 m de los demás salvo sus parejas (a 5 m).
     """
-    detecciones = [det("D4", 0, -60, SIGMA_DET), det("D2", 60, 0, SIGMA_DET),
-                   det("D3", -60, 0, SIGMA_DET), det("D1", 0, 0, SIGMA_DET)]
-    posiciones = [ais(A4, 60, 60, SIGMA_AIS), ais(A2, -60, 60, SIGMA_AIS),
-                  ais(A1, -55, 0, SIGMA_AIS), ais(A3, 5, 0, SIGMA_AIS)]
+    detections = [make_detection("D4", 0, -60, DETECTION_SIGMA_M),
+                  make_detection("D2", 60, 0, DETECTION_SIGMA_M),
+                  make_detection("D3", -60, 0, DETECTION_SIGMA_M),
+                  make_detection("D1", 0, 0, DETECTION_SIGMA_M)]
+    ais_positions = [make_ais_position(MMSI_A4, 60, 60, AIS_SIGMA_M),
+                     make_ais_position(MMSI_A2, -60, 60, AIS_SIGMA_M),
+                     make_ais_position(MMSI_A1, -55, 0, AIS_SIGMA_M),
+                     make_ais_position(MMSI_A3, 5, 0, AIS_SIGMA_M)]
 
-    assert en_orden(correlar(detecciones, posiciones)) == [
-        ("compatible", "D1", A3),
-        ("compatible", "D3", A1),
+    assert summarize_in_order(correlate_test_case(detections, ais_positions)) == [
+        ("compatible", "D1", MMSI_A3),
+        ("compatible", "D3", MMSI_A1),
         ("deteccion_sin_ais", "D2", None),
         ("deteccion_sin_ais", "D4", None),
-        ("ais_sin_deteccion", None, A2),
-        ("ais_sin_deteccion", None, A4),
+        ("ais_sin_deteccion", None, MMSI_A2),
+        ("ais_sin_deteccion", None, MMSI_A4),
     ]
 
 
@@ -391,19 +423,22 @@ def test_correlate_candidatos_ordenados_por_coste():
     D(0,0) se empareja con A1(10,0) (1,0). Las alternativas son A3(−18,0)
     con 1,8 y A2(0,25) con 2,5: deben salir A3 y luego A2, aunque A2 < A3.
     """
-    resultados = correlar([det("D1", 0, 0, SIGMA_DET)],
-                          [ais(A1, 10, 0, SIGMA_AIS), ais(A2, 0, 25, SIGMA_AIS),
-                           ais(A3, -18, 0, SIGMA_AIS)])
-    pareja = buscar(resultados, "D1", A1)
-    assert ids_candidatos(pareja) == [A3, A2]
-    assert [c.normalized_cost for c in pareja.candidates] == pytest.approx([1.8, 2.5])
+    results = correlate_test_case([make_detection("D1", 0, 0, DETECTION_SIGMA_M)],
+                                  [make_ais_position(MMSI_A1, 10, 0, AIS_SIGMA_M),
+                                   make_ais_position(MMSI_A2, 0, 25, AIS_SIGMA_M),
+                                   make_ais_position(MMSI_A3, -18, 0, AIS_SIGMA_M)])
+    pair_result = find_result(results, "D1", MMSI_A1)
+    assert list_candidate_ids(pair_result) == [MMSI_A3, MMSI_A2]
+    assert ([candidate.normalized_cost for candidate in pair_result.candidates]
+            == pytest.approx([1.8, 2.5]))
 
 
 def test_correlate_varias_notas_unidas_con_separador():
-    """Una pareja con dos motivos los une con SEPARADOR_NOTAS, en orden."""
-    resultados = correlar([det("D1", 0, 0, SIGMA_DET)],
-                          [ais(A1, 27, 0, SIGMA_AIS, age_s=90, stale=True)])
-    assert resultados[0].note == NOTA_BARRERA + SEPARADOR_NOTAS + NOTA_OBSOLETO
+    """Una pareja con dos motivos los une con NOTE_SEPARATOR, en orden."""
+    results = correlate_test_case(
+        [make_detection("D1", 0, 0, DETECTION_SIGMA_M)],
+        [make_ais_position(MMSI_A1, 27, 0, AIS_SIGMA_M, age_s=90, is_stale=True)])
+    assert results[0].note == NOTE_NEAR_GATE + NOTE_SEPARATOR + NOTE_STALE_AIS
 
 
 def test_correlate_deteccion_sin_pareja_con_candidato():
@@ -412,15 +447,16 @@ def test_correlate_deteccion_sin_pareja_con_candidato():
     D1(0,0)–A1(2,0) cuesta 0,2 y D2(12,0)–A1 cuesta 1,0. A1 se empareja con
     D1; D2 queda sin AIS, con A1 como candidato (emparejado con otra).
     """
-    resultados = correlar([det("D1", 0, 0, SIGMA_DET), det("D2", 12, 0, SIGMA_DET)],
-                          [ais(A1, 2, 0, SIGMA_AIS)])
-    assert resumen(resultados) == Counter([
-        ("ambigua", "D1", A1),          # D2 es una alternativa cercana (1,0 − 0,2 < 1)
+    results = correlate_test_case([make_detection("D1", 0, 0, DETECTION_SIGMA_M),
+                                   make_detection("D2", 12, 0, DETECTION_SIGMA_M)],
+                                  [make_ais_position(MMSI_A1, 2, 0, AIS_SIGMA_M)])
+    assert summarize_unordered(results) == Counter([
+        ("ambigua", "D1", MMSI_A1),          # D2 es una alternativa cercana (1,0 − 0,2 < 1)
         ("deteccion_sin_ais", "D2", None),
     ])
-    sin_pareja = buscar(resultados, "D2", None)
-    assert ids_candidatos(sin_pareja) == [A1]
-    assert sin_pareja.note == ""
+    unpaired_result = find_result(results, "D2", None)
+    assert list_candidate_ids(unpaired_result) == [MMSI_A1]
+    assert unpaired_result.note == ""
 
 
 def test_correlate_empate_no_depende_del_orden_de_entrada():
@@ -429,43 +465,50 @@ def test_correlate_empate_no_depende_del_orden_de_entrada():
     SciPy desempata por la posición en la matriz; como correlate ordena la
     entrada, el resultado es el mismo sea cual sea el orden de las listas.
     """
-    d1, d2 = det("D1", -5, 0, SIGMA_DET), det("D2", 5, 0, SIGMA_DET)
-    a1 = ais(A1, 0, 0, SIGMA_AIS)
-    assert en_orden(correlar([d1, d2], [a1])) == en_orden(correlar([d2, d1], [a1]))
+    detection_d1 = make_detection("D1", -5, 0, DETECTION_SIGMA_M)
+    detection_d2 = make_detection("D2", 5, 0, DETECTION_SIGMA_M)
+    ais_a1 = make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M)
+    assert (summarize_in_order(correlate_test_case([detection_d1, detection_d2], [ais_a1]))
+            == summarize_in_order(correlate_test_case([detection_d2, detection_d1], [ais_a1])))
 
 
-@pytest.mark.parametrize("detecciones, posiciones, mensaje", [
-    ([det("D1", 0, 0, SIGMA_DET), det("D1", 50, 0, SIGMA_DET)], [], r"det_id.*'D1'"),
-    ([], [ais(A1, 0, 0, SIGMA_AIS), ais(A1, 50, 0, SIGMA_AIS)], rf"mmsi.*{A1}"),
-], ids=["det_id", "mmsi"])
-def test_correlate_repetidos_dice_cual(detecciones, posiciones, mensaje):
+@pytest.mark.parametrize("detections, ais_positions, error_pattern", [
+    ([make_detection("D1", 0, 0, DETECTION_SIGMA_M),
+      make_detection("D1", 50, 0, DETECTION_SIGMA_M)], [], r"detection_id.*'D1'"),
+    ([], [make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M),
+          make_ais_position(MMSI_A1, 50, 0, AIS_SIGMA_M)], rf"mmsi.*{MMSI_A1}"),
+], ids=["detection_id", "mmsi"])
+def test_correlate_repetidos_dice_cual(detections, ais_positions, error_pattern):
     """El mensaje de error nombra el campo y el valor repetido."""
-    with pytest.raises(ValueError, match=mensaje):
-        correlar(detecciones, posiciones)
+    with pytest.raises(ValueError, match=error_pattern):
+        correlate_test_case(detections, ais_positions)
 
 
 def test_correlate_umbral_fijo_excluye_ais_obsoleto_lejano():
     """Modo de umbral fijo (subpaso e): un AIS obsoleto con σ grande a 40 m.
 
-    D(0,0) σ6 y A(40,0) σ50, 240 s, stale.
+    D(0,0) σ6 y A(40,0) σ50, 240 s, obsoleto (is_stale).
     - Coste normalizado: 40 / √(6² + 50²) ≈ 0,79 → pareja (ambigua por obsoleta).
     - Umbral fijo de 10 m: 40 / 10 = 4,0 > 3 → ya no es candidato; quedan los
       dos sin pareja (el AIS tiene el centro dentro de la huella).
     """
-    d = det("D1", 0, 0, SIGMA_DET)
-    a = ais(A1, 40, 0, 50, age_s=240, stale=True)
+    detection = make_detection("D1", 0, 0, DETECTION_SIGMA_M)
+    ais_position = make_ais_position(MMSI_A1, 40, 0, 50, age_s=240, is_stale=True)
 
-    normalizado = correlar([d], [a])
-    assert resumen(normalizado) == Counter([("ambigua", "D1", A1)])
-    assert motivos(normalizado[0].note) == {NOTA_OBSOLETO}
+    normalized_results = correlate_test_case([detection], [ais_position])
+    assert summarize_unordered(normalized_results) == Counter([("ambigua", "D1", MMSI_A1)])
+    assert split_note_reasons(normalized_results[0].note) == {NOTE_STALE_AIS}
 
-    fijo = correlate([d], [a], HUELLA, replace(CONFIG, fixed_scale_m=10.0))
-    assert resumen(fijo) == Counter([
+    fixed_results = correlate([detection], [ais_position], FOOTPRINT,
+                              replace(CONFIG, fixed_scale_m=10.0))
+    assert summarize_unordered(fixed_results) == Counter([
         ("deteccion_sin_ais", "D1", None),
-        ("ais_sin_deteccion", None, A1),
+        ("ais_sin_deteccion", None, MMSI_A1),
     ])
-    assert buscar(fijo, "D1", None).candidates == ()  # fuera de la barrera: no es candidato
-    assert motivos(buscar(fijo, None, A1).note) == {NOTA_OBSOLETO_SIN_PAREJA}
+    # Fuera de la barrera: no es candidato.
+    assert find_result(fixed_results, "D1", None).candidates == ()
+    assert (split_note_reasons(find_result(fixed_results, None, MMSI_A1).note)
+            == {NOTE_STALE_UNPAIRED_AIS})
 
 
 # --- Casos de prueba ---------------------------------------------------------------
@@ -473,24 +516,26 @@ def test_correlate_umbral_fijo_excluye_ais_obsoleto_lejano():
 
 def test_cp01_pareja_clara():
     """CP-01: D(0,0) σ10 y A(5,0) σ10, coste ≈ 0,35. Una sola pareja compatible."""
-    d, a = det("D1", 0, 0, 10), ais(A1, 5, 0, 10)
-    resultados = correlar([d], [a])
+    detection = make_detection("D1", 0, 0, 10)
+    ais_position = make_ais_position(MMSI_A1, 5, 0, 10)
+    results = correlate_test_case([detection], [ais_position])
 
-    assert resumen(resultados) == Counter([("compatible", "D1", A1)])
-    r = resultados[0]
-    assert r.note == ""
-    assert r.distance_m == pytest.approx(5.0)
-    assert r.normalized_cost == pytest.approx(5 / math.sqrt(200))  # ≈ 0,354
+    assert summarize_unordered(results) == Counter([("compatible", "D1", MMSI_A1)])
+    result = results[0]
+    assert result.note == ""
+    assert result.distance_m == pytest.approx(5.0)
+    assert result.normalized_cost == pytest.approx(5 / math.sqrt(200))  # ≈ 0,354
 
 
 def test_cp02_fuera_de_barrera_nunca_compatible():
     """CP-02: D(0,0) σ5 y A(50,0) σ5, coste ≈ 7,1 > 3. Quedan los dos sin pareja."""
-    d, a = det("D1", 0, 0, 5), ais(A1, 50, 0, 5)
-    resultados = correlar([d], [a])
+    detection = make_detection("D1", 0, 0, 5)
+    ais_position = make_ais_position(MMSI_A1, 50, 0, 5)
+    results = correlate_test_case([detection], [ais_position])
 
-    assert resumen(resultados) == Counter([
+    assert summarize_unordered(results) == Counter([
         ("deteccion_sin_ais", "D1", None),
-        ("ais_sin_deteccion", None, A1),
+        ("ais_sin_deteccion", None, MMSI_A1),
     ])
 
 
@@ -502,27 +547,29 @@ def test_cp03_reparto_global():
     El reparto debe dar D1–A2 (1,2) y D2–A1 (1,1), y las dos parejas son
     ambiguas porque cada una tiene una alternativa cercana (D1–A1).
     """
-    d1, d2 = det("D1", 10, 0, SIGMA_DET), det("D2", -11, 0, SIGMA_DET)
-    a1, a2 = ais(A1, 0, 0, SIGMA_AIS), ais(A2, 20.45, 5.89, SIGMA_AIS)
+    detection_d1 = make_detection("D1", 10, 0, DETECTION_SIGMA_M)
+    detection_d2 = make_detection("D2", -11, 0, DETECTION_SIGMA_M)
+    ais_a1 = make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M)
+    ais_a2 = make_ais_position(MMSI_A2, 20.45, 5.89, AIS_SIGMA_M)
     # Comprobación de los datos del caso (no depende de correlate).
-    assert coste(d1, a1) == pytest.approx(1.0, abs=0.01)
-    assert coste(d1, a2) == pytest.approx(1.2, abs=0.01)
-    assert coste(d2, a1) == pytest.approx(1.1, abs=0.01)
-    assert coste(d2, a2) == pytest.approx(3.2, abs=0.01)
+    assert compute_expected_cost(detection_d1, ais_a1) == pytest.approx(1.0, abs=0.01)
+    assert compute_expected_cost(detection_d1, ais_a2) == pytest.approx(1.2, abs=0.01)
+    assert compute_expected_cost(detection_d2, ais_a1) == pytest.approx(1.1, abs=0.01)
+    assert compute_expected_cost(detection_d2, ais_a2) == pytest.approx(3.2, abs=0.01)
 
-    resultados = correlar([d1, d2], [a1, a2])
+    results = correlate_test_case([detection_d1, detection_d2], [ais_a1, ais_a2])
 
-    assert resumen(resultados) == Counter([
-        ("ambigua", "D1", A2),
-        ("ambigua", "D2", A1),
+    assert summarize_unordered(results) == Counter([
+        ("ambigua", "D1", MMSI_A2),
+        ("ambigua", "D2", MMSI_A1),
     ])
-    d1_a2 = buscar(resultados, "D1", A2)
-    d2_a1 = buscar(resultados, "D2", A1)
-    assert motivos(d1_a2.note) == {NOTA_ALTERNATIVA}
-    assert motivos(d2_a1.note) == {NOTA_ALTERNATIVA}
+    result_d1_a2 = find_result(results, "D1", MMSI_A2)
+    result_d2_a1 = find_result(results, "D2", MMSI_A1)
+    assert split_note_reasons(result_d1_a2.note) == {NOTE_CLOSE_ALTERNATIVE}
+    assert split_note_reasons(result_d2_a1.note) == {NOTE_CLOSE_ALTERNATIVE}
     # Alternativas dentro de la barrera: A1 para D1, D1 para A1 (D2–A2 queda fuera).
-    assert ids_candidatos(d1_a2) == [A1]
-    assert ids_candidatos(d2_a1) == ["D1"]
+    assert list_candidate_ids(result_d1_a2) == [MMSI_A1]
+    assert list_candidate_ids(result_d2_a1) == ["D1"]
 
 
 def test_cp04_alternativa_cercana():
@@ -531,35 +578,42 @@ def test_cp04_alternativa_cercana():
     D se empareja con A1, pero A2 solo cuesta 0,6 más (< 1): ambigua. A2 queda
     sin pareja dentro de la huella y conserva a D como candidato.
     """
-    d = det("D1", 0, 0, SIGMA_DET)
-    a1, a2 = ais(A1, 10, 0, SIGMA_AIS), ais(A2, 0, 16, SIGMA_AIS)
-    resultados = correlar([d], [a1, a2])
+    detection = make_detection("D1", 0, 0, DETECTION_SIGMA_M)
+    ais_a1 = make_ais_position(MMSI_A1, 10, 0, AIS_SIGMA_M)
+    ais_a2 = make_ais_position(MMSI_A2, 0, 16, AIS_SIGMA_M)
+    results = correlate_test_case([detection], [ais_a1, ais_a2])
 
-    assert resumen(resultados) == Counter([
-        ("ambigua", "D1", A1),
-        ("ais_sin_deteccion", None, A2),
+    assert summarize_unordered(results) == Counter([
+        ("ambigua", "D1", MMSI_A1),
+        ("ais_sin_deteccion", None, MMSI_A2),
     ])
-    assert motivos(buscar(resultados, "D1", A1).note) == {NOTA_ALTERNATIVA}
-    sin_pareja = buscar(resultados, None, A2)
-    assert ids_candidatos(sin_pareja) == ["D1"]
-    assert sin_pareja.candidates[0].normalized_cost == pytest.approx(1.6)
+    assert (split_note_reasons(find_result(results, "D1", MMSI_A1).note)
+            == {NOTE_CLOSE_ALTERNATIVE})
+    unpaired_result = find_result(results, None, MMSI_A2)
+    assert list_candidate_ids(unpaired_result) == ["D1"]
+    assert unpaired_result.candidates[0].normalized_cost == pytest.approx(1.6)
 
 
 def test_cp05_cerca_de_la_barrera():
-    """CP-05: D(0,0); A(27,0), coste 2,7 (entre k_borde 2,5 y k_gate 3). Ambigua."""
-    resultados = correlar([det("D1", 0, 0, SIGMA_DET)], [ais(A1, 27, 0, SIGMA_AIS)])
+    """CP-05: D(0,0); A(27,0), coste 2,7. Ambigua.
 
-    assert resumen(resultados) == Counter([("ambigua", "D1", A1)])
-    assert motivos(resultados[0].note) == {NOTA_BARRERA}
+    El coste está entre borderline_pair_cost (2,5) y max_pair_cost (3).
+    """
+    results = correlate_test_case([make_detection("D1", 0, 0, DETECTION_SIGMA_M)],
+                                  [make_ais_position(MMSI_A1, 27, 0, AIS_SIGMA_M)])
+
+    assert summarize_unordered(results) == Counter([("ambigua", "D1", MMSI_A1)])
+    assert split_note_reasons(results[0].note) == {NOTE_NEAR_GATE}
 
 
 def test_cp06_ais_obsoleto():
-    """CP-06: D(0,0); A(5,0), coste 0,5, pero el AIS tiene 90 s y es stale. Ambigua."""
-    resultados = correlar([det("D1", 0, 0, SIGMA_DET)],
-                          [ais(A1, 5, 0, SIGMA_AIS, age_s=90, stale=True)])
+    """CP-06: D(0,0); A(5,0), coste 0,5, pero el AIS tiene 90 s y es obsoleto. Ambigua."""
+    results = correlate_test_case(
+        [make_detection("D1", 0, 0, DETECTION_SIGMA_M)],
+        [make_ais_position(MMSI_A1, 5, 0, AIS_SIGMA_M, age_s=90, is_stale=True)])
 
-    assert resumen(resultados) == Counter([("ambigua", "D1", A1)])
-    assert motivos(resultados[0].note) == {NOTA_OBSOLETO}
+    assert summarize_unordered(results) == Counter([("ambigua", "D1", MMSI_A1)])
+    assert split_note_reasons(results[0].note) == {NOTE_STALE_AIS}
 
 
 def test_cp07_ais_fuera_sin_pareja_no_se_informa():
@@ -567,47 +621,50 @@ def test_cp07_ais_fuera_sin_pareja_no_se_informa():
 
     D queda como detección sin AIS; A, con el centro fuera y sin pareja, no aparece.
     """
-    resultados = correlar([det("D1", 90, 0, SIGMA_DET)], [ais(A1, 135, 0, SIGMA_AIS)])
+    results = correlate_test_case([make_detection("D1", 90, 0, DETECTION_SIGMA_M)],
+                                  [make_ais_position(MMSI_A1, 135, 0, AIS_SIGMA_M)])
 
-    assert resumen(resultados) == Counter([("deteccion_sin_ais", "D1", None)])
+    assert summarize_unordered(results) == Counter([("deteccion_sin_ais", "D1", None)])
 
 
 def test_cp08_ais_sin_deteccion():
     """CP-08: A(0,0) σ8, reciente, sin detecciones. AIS sin detección y sin nota."""
-    resultados = correlar([], [ais(A1, 0, 0, SIGMA_AIS)])
+    results = correlate_test_case([], [make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M)])
 
-    assert resumen(resultados) == Counter([("ais_sin_deteccion", None, A1)])
-    assert resultados[0].note == ""
+    assert summarize_unordered(results) == Counter([("ais_sin_deteccion", None, MMSI_A1)])
+    assert results[0].note == ""
 
 
 def test_cp09_ais_fuera_de_la_huella():
     """CP-09: A(150,0) σ8, 50 m fuera de la huella, sin detecciones. No se informa."""
-    assert correlar([], [ais(A1, 150, 0, SIGMA_AIS)]) == []
+    assert correlate_test_case([], [make_ais_position(MMSI_A1, 150, 0, AIS_SIGMA_M)]) == []
 
 
 def test_cp10_ais_obsoleto_sin_pareja():
-    """CP-10: A(0,0) σ130, 240 s, stale, sin detecciones.
+    """CP-10: A(0,0) σ130, 240 s, obsoleto (is_stale), sin detecciones.
 
     Se informa como AIS sin detección, con dos notas: obsoleto (puede haber
     salido de la foto) y cerca del borde (σ 130 m > 75 m hasta el borde).
     """
-    resultados = correlar([], [ais(A1, 0, 0, 130, age_s=240, stale=True)])
+    results = correlate_test_case(
+        [], [make_ais_position(MMSI_A1, 0, 0, 130, age_s=240, is_stale=True)])
 
-    assert resumen(resultados) == Counter([("ais_sin_deteccion", None, A1)])
-    assert motivos(resultados[0].note) == {NOTA_OBSOLETO_SIN_PAREJA, NOTA_BORDE}
+    assert summarize_unordered(results) == Counter([("ais_sin_deteccion", None, MMSI_A1)])
+    assert (split_note_reasons(results[0].note)
+            == {NOTE_STALE_UNPAIRED_AIS, NOTE_NEAR_IMAGE_EDGE})
 
 
 def test_cp11a_ais_con_centro_fuera_y_circulo_dentro():
     """CP-11 (a): A(105,0) σ20; el centro está fuera aunque el círculo entre. No se informa."""
-    assert correlar([], [ais(A1, 105, 0, 20)]) == []
+    assert correlate_test_case([], [make_ais_position(MMSI_A1, 105, 0, 20)]) == []
 
 
 def test_cp11b_ais_con_centro_dentro_cerca_del_borde():
     """CP-11 (b): A(95,0) σ20; centro dentro, a 5 m del borde (< 20). Nota de borde."""
-    resultados = correlar([], [ais(A1, 95, 0, 20)])
+    results = correlate_test_case([], [make_ais_position(MMSI_A1, 95, 0, 20)])
 
-    assert resumen(resultados) == Counter([("ais_sin_deteccion", None, A1)])
-    assert motivos(resultados[0].note) == {NOTA_BORDE}
+    assert summarize_unordered(results) == Counter([("ais_sin_deteccion", None, MMSI_A1)])
+    assert split_note_reasons(results[0].note) == {NOTE_NEAR_IMAGE_EDGE}
 
 
 def test_cp12_varias_parejas_independientes():
@@ -616,63 +673,68 @@ def test_cp12_varias_parejas_independientes():
     D1–A1 y D2–A2 (coste 0,5 cada una, sin alternativas) son compatibles; D3
     no tiene AIS dentro de la barrera.
     """
-    detecciones = [det("D1", -60, 0, SIGMA_DET), det("D2", 0, 0, SIGMA_DET),
-                   det("D3", 60, 0, SIGMA_DET)]
-    posiciones = [ais(A1, -55, 0, SIGMA_AIS), ais(A2, 5, 0, SIGMA_AIS)]
-    resultados = correlar(detecciones, posiciones)
+    detections = [make_detection("D1", -60, 0, DETECTION_SIGMA_M),
+                  make_detection("D2", 0, 0, DETECTION_SIGMA_M),
+                  make_detection("D3", 60, 0, DETECTION_SIGMA_M)]
+    ais_positions = [make_ais_position(MMSI_A1, -55, 0, AIS_SIGMA_M),
+                     make_ais_position(MMSI_A2, 5, 0, AIS_SIGMA_M)]
+    results = correlate_test_case(detections, ais_positions)
 
-    assert resumen(resultados) == Counter([
-        ("compatible", "D1", A1),
-        ("compatible", "D2", A2),
+    assert summarize_unordered(results) == Counter([
+        ("compatible", "D1", MMSI_A1),
+        ("compatible", "D2", MMSI_A2),
         ("deteccion_sin_ais", "D3", None),
     ])
 
 
 def test_cp13a_sin_datos():
     """CP-13 (a): sin detecciones ni AIS. Lista vacía."""
-    assert correlar([], []) == []
+    assert correlate_test_case([], []) == []
 
 
 def test_cp13b_solo_deteccion():
     """CP-13 (b): solo D(0,0). Una detección sin AIS."""
-    resultados = correlar([det("D1", 0, 0, SIGMA_DET)], [])
+    results = correlate_test_case([make_detection("D1", 0, 0, DETECTION_SIGMA_M)], [])
 
-    assert resumen(resultados) == Counter([("deteccion_sin_ais", "D1", None)])
+    assert summarize_unordered(results) == Counter([("deteccion_sin_ais", "D1", None)])
 
 
 def test_cp13c_solo_ais():
     """CP-13 (c): solo A(0,0) σ8. Un AIS sin detección."""
-    resultados = correlar([], [ais(A1, 0, 0, SIGMA_AIS)])
+    results = correlate_test_case([], [make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M)])
 
-    assert resumen(resultados) == Counter([("ais_sin_deteccion", None, A1)])
+    assert summarize_unordered(results) == Counter([("ais_sin_deteccion", None, MMSI_A1)])
 
 
-@pytest.mark.parametrize("detecciones, posiciones", [
-    # det_id repetido
-    ([det("D1", 0, 0, SIGMA_DET), det("D1", 50, 0, SIGMA_DET)], []),
+@pytest.mark.parametrize("detections, ais_positions", [
+    # detection_id repetido
+    ([make_detection("D1", 0, 0, DETECTION_SIGMA_M),
+      make_detection("D1", 50, 0, DETECTION_SIGMA_M)], []),
     # MMSI repetido (caso límite conocido: dos barcos con el mismo MMSI)
-    ([], [ais(A1, 0, 0, SIGMA_AIS), ais(A1, 50, 0, SIGMA_AIS)]),
-], ids=["det_id_repetido", "mmsi_repetido"])
-def test_cp13d_identificadores_repetidos(detecciones, posiciones):
-    """CP-13 (d): un det_id o un MMSI repetido en la entrada lanza ValueError."""
+    ([], [make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M),
+          make_ais_position(MMSI_A1, 50, 0, AIS_SIGMA_M)]),
+], ids=["detection_id_repetido", "mmsi_repetido"])
+def test_cp13d_identificadores_repetidos(detections, ais_positions):
+    """CP-13 (d): un detection_id o un MMSI repetido en la entrada lanza ValueError."""
     with pytest.raises(ValueError):
-        correlar(detecciones, posiciones)
+        correlate_test_case(detections, ais_positions)
 
 
 def test_cp14_coste_igual_a_la_barrera():
     """CP-14: D(0,0); A(30,0), coste 3,0 exacto. La barrera incluye el límite.
 
-    El par es válido (solo se excluye c > k_gate) y, por estar por encima de
-    k_borde, es ambiguo.
+    El par es válido (solo se excluye c > max_pair_cost) y, por estar por
+    encima de borderline_pair_cost, es ambiguo.
     """
-    d, a = det("D1", 0, 0, SIGMA_DET), ais(A1, 30, 0, SIGMA_AIS)
-    assert coste(d, a) == 3.0  # exacto: 30 / √100, sin redondeo
+    detection = make_detection("D1", 0, 0, DETECTION_SIGMA_M)
+    ais_position = make_ais_position(MMSI_A1, 30, 0, AIS_SIGMA_M)
+    assert compute_expected_cost(detection, ais_position) == 3.0  # exacto: 30 / √100
 
-    resultados = correlar([d], [a])
+    results = correlate_test_case([detection], [ais_position])
 
-    assert resumen(resultados) == Counter([("ambigua", "D1", A1)])
-    assert resultados[0].normalized_cost == 3.0
-    assert motivos(resultados[0].note) == {NOTA_BARRERA}
+    assert summarize_unordered(results) == Counter([("ambigua", "D1", MMSI_A1)])
+    assert results[0].normalized_cost == 3.0
+    assert split_note_reasons(results[0].note) == {NOTE_NEAR_GATE}
 
 
 def test_cp15_alternativa_claramente_peor():
@@ -681,17 +743,18 @@ def test_cp15_alternativa_claramente_peor():
     La alternativa cuesta 1,5 más (≥ 1): D–A1 es compatible, con A2 en
     candidates. A2 queda sin pareja dentro de la huella.
     """
-    d = det("D1", 0, 0, SIGMA_DET)
-    a1, a2 = ais(A1, 5, 0, SIGMA_AIS), ais(A2, 0, 20, SIGMA_AIS)
-    resultados = correlar([d], [a1, a2])
+    detection = make_detection("D1", 0, 0, DETECTION_SIGMA_M)
+    ais_a1 = make_ais_position(MMSI_A1, 5, 0, AIS_SIGMA_M)
+    ais_a2 = make_ais_position(MMSI_A2, 0, 20, AIS_SIGMA_M)
+    results = correlate_test_case([detection], [ais_a1, ais_a2])
 
-    assert resumen(resultados) == Counter([
-        ("compatible", "D1", A1),
-        ("ais_sin_deteccion", None, A2),
+    assert summarize_unordered(results) == Counter([
+        ("compatible", "D1", MMSI_A1),
+        ("ais_sin_deteccion", None, MMSI_A2),
     ])
-    pareja = buscar(resultados, "D1", A1)
-    assert pareja.note == ""
-    assert ids_candidatos(pareja) == [A2]
+    pair_result = find_result(results, "D1", MMSI_A1)
+    assert pair_result.note == ""
+    assert list_candidate_ids(pair_result) == [MMSI_A2]
 
 
 def test_cp16_la_huella_no_impide_emparejar():
@@ -699,22 +762,26 @@ def test_cp16_la_huella_no_impide_emparejar():
 
     Para emparejar se usan todos los AIS: la pareja es compatible.
     """
-    resultados = correlar([det("D1", 95, 0, SIGMA_DET)], [ais(A1, 103, 0, SIGMA_AIS)])
+    results = correlate_test_case([make_detection("D1", 95, 0, DETECTION_SIGMA_M)],
+                                  [make_ais_position(MMSI_A1, 103, 0, AIS_SIGMA_M)])
 
-    assert resumen(resultados) == Counter([("compatible", "D1", A1)])
-    assert resultados[0].note == ""
+    assert summarize_unordered(results) == Counter([("compatible", "D1", MMSI_A1)])
+    assert results[0].note == ""
 
 
 def test_cp17_el_orden_de_entrada_no_cambia_el_resultado():
     """CP-17: los datos de CP-03 con las listas en orden inverso dan lo mismo."""
-    detecciones = [det("D1", 10, 0, SIGMA_DET), det("D2", -11, 0, SIGMA_DET)]
-    posiciones = [ais(A1, 0, 0, SIGMA_AIS), ais(A2, 20.45, 5.89, SIGMA_AIS)]
+    detections = [make_detection("D1", 10, 0, DETECTION_SIGMA_M),
+                  make_detection("D2", -11, 0, DETECTION_SIGMA_M)]
+    ais_positions = [make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M),
+                     make_ais_position(MMSI_A2, 20.45, 5.89, AIS_SIGMA_M)]
 
-    directo = correlar(detecciones, posiciones)
-    inverso = correlar(detecciones[::-1], posiciones[::-1])
+    direct_results = correlate_test_case(detections, ais_positions)
+    reversed_results = correlate_test_case(detections[::-1], ais_positions[::-1])
 
-    assert resumen(inverso) == resumen(directo)
-    assert resumen(inverso) == Counter([("ambigua", "D1", A2), ("ambigua", "D2", A1)])
+    assert summarize_unordered(reversed_results) == summarize_unordered(direct_results)
+    assert summarize_unordered(reversed_results) == Counter([("ambigua", "D1", MMSI_A2),
+                                                             ("ambigua", "D2", MMSI_A1)])
 
 
 def test_cp18_alternativa_mas_barata_que_la_pareja():
@@ -726,19 +793,23 @@ def test_cp18_alternativa_mas_barata_que_la_pareja():
     absoluto saldría «compatible», que sería el error peligroso. Las dos son
     ambiguas.
     """
-    d1, d2 = det("D1", -5, 0, SIGMA_DET), det("D2", 6, 0, SIGMA_DET)
-    a1, a2 = ais(A1, 0, 0, SIGMA_AIS), ais(A2, -25, 0, SIGMA_AIS)
+    detection_d1 = make_detection("D1", -5, 0, DETECTION_SIGMA_M)
+    detection_d2 = make_detection("D2", 6, 0, DETECTION_SIGMA_M)
+    ais_a1 = make_ais_position(MMSI_A1, 0, 0, AIS_SIGMA_M)
+    ais_a2 = make_ais_position(MMSI_A2, -25, 0, AIS_SIGMA_M)
     # Comprobación de los datos del caso (no depende de correlate).
-    assert coste(d1, a1) == pytest.approx(0.5)
-    assert coste(d1, a2) == pytest.approx(2.0)
-    assert coste(d2, a1) == pytest.approx(0.6)
-    assert coste(d2, a2) == pytest.approx(3.1)
+    assert compute_expected_cost(detection_d1, ais_a1) == pytest.approx(0.5)
+    assert compute_expected_cost(detection_d1, ais_a2) == pytest.approx(2.0)
+    assert compute_expected_cost(detection_d2, ais_a1) == pytest.approx(0.6)
+    assert compute_expected_cost(detection_d2, ais_a2) == pytest.approx(3.1)
 
-    resultados = correlar([d1, d2], [a1, a2])
+    results = correlate_test_case([detection_d1, detection_d2], [ais_a1, ais_a2])
 
-    assert resumen(resultados) == Counter([
-        ("ambigua", "D1", A2),
-        ("ambigua", "D2", A1),
+    assert summarize_unordered(results) == Counter([
+        ("ambigua", "D1", MMSI_A2),
+        ("ambigua", "D2", MMSI_A1),
     ])
-    assert motivos(buscar(resultados, "D1", A2).note) == {NOTA_ALTERNATIVA}
-    assert motivos(buscar(resultados, "D2", A1).note) == {NOTA_ALTERNATIVA}
+    assert (split_note_reasons(find_result(results, "D1", MMSI_A2).note)
+            == {NOTE_CLOSE_ALTERNATIVE})
+    assert (split_note_reasons(find_result(results, "D2", MMSI_A1).note)
+            == {NOTE_CLOSE_ALTERNATIVE})
