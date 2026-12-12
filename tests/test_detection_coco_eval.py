@@ -13,6 +13,7 @@ from tfg_uas_ais.detection.coco_eval import (
     build_image_id_by_file_name,
     compute_recall_by_subcategory,
     convert_predictions_to_coco,
+    convert_yolo_boxes_to_detections,
     evaluate_coco,
     find_class_index,
     group_by_image,
@@ -349,3 +350,31 @@ def test_recall_none_si_no_hay_verdad_de_esa_subcategoria():
         merged_ground_truth, make_perfect_predictions()
     )
     assert recall_by_subcategory["jetski"] == {"n_true": 0, "n_detected": 0, "recall": None}
+
+
+# --- Cajas de YOLO como Detection (I-13) -----------------------------------------------
+
+
+def test_i13_convert_yolo_boxes_to_detections():
+    """I-13: dos cajas de YOLO dan dos Detection con id {nombre}_yolo_{posición}, en el
+    orden recibido, con sus coordenadas y confianzas."""
+    detections = convert_yolo_boxes_to_detections(
+        "3464.jpg", [[10.0, 20.0, 110.0, 70.0], [200.0, 300.0, 260.0, 330.0]], [0.9, 0.4])
+    assert [detection.detection_id for detection in detections] == ["3464_yolo_000",
+                                                                   "3464_yolo_001"]
+    assert all(detection.frame_id == "3464.jpg" for detection in detections)
+    first_detection = detections[0]
+    assert (first_detection.left_px, first_detection.top_px, first_detection.right_px,
+            first_detection.bottom_px) == (10.0, 20.0, 110.0, 70.0)
+    assert [detection.confidence for detection in detections] == [0.9, 0.4]
+
+
+def test_i13_convert_yolo_boxes_to_detections_sin_cajas():
+    """I-13: una imagen sin detecciones da una lista vacía."""
+    assert convert_yolo_boxes_to_detections("3464.jpg", [], []) == []
+
+
+def test_i13_convert_yolo_boxes_to_detections_tamanos_distintos():
+    """I-13: distinto número de cajas que de confianzas: ValueError."""
+    with pytest.raises(ValueError):
+        convert_yolo_boxes_to_detections("3464.jpg", [[10.0, 20.0, 110.0, 70.0]], [0.9, 0.4])

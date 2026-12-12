@@ -13,7 +13,9 @@ from tfg_uas_ais.datamodel import (
     AISPosition,
     Candidate,
     CorrelationResult,
+    Detection,
     Footprint,
+    FrameMeta,
     GeoDetection,
 )
 
@@ -416,3 +418,74 @@ def test_resultado_inmutable(result):
     """Un resultado no se puede modificar una vez creado."""
     with pytest.raises(FrozenInstanceError):
         result.note = "otra cosa"
+
+
+# --- FrameMeta y Detection (I-10 e I-11) -------------------------------------------
+# Se construyen dentro de funciones, no al cargar el fichero: si la validación
+# fallara, solo caerían estos tests y no todo el fichero.
+
+VALID_FRAME_FIELDS = dict(
+    frame_id="3464.jpg", timestamp_utc=UTC_INSTANT, latitude_deg=47.67209,
+    longitude_deg=9.267889, camera_height_m=10.0, height_sigma_m=1.5,
+    pitch_below_horizon_deg=13.7, heading_deg=99.3, roll_deg=0.0, drone="mavic",
+    site="lago_constanza", video_id="DJI_0032.MP4", frame_index=5415)
+VALID_DETECTION_FIELDS = dict(
+    detection_id="3464_gt_14810", frame_id="3464.jpg", left_px=100.0, top_px=200.0,
+    right_px=150.0, bottom_px=220.0, confidence=None)
+
+
+def test_framemeta_valida():
+    """Con datos correctos se crea, también sin los campos opcionales."""
+    FrameMeta(**VALID_FRAME_FIELDS)
+    FrameMeta(**{**VALID_FRAME_FIELDS, "site": None, "video_id": None, "frame_index": None})
+
+
+@pytest.mark.parametrize(
+    "field_name, valid_limit",
+    [("latitude_deg", 90.0), ("latitude_deg", -90.0), ("longitude_deg", 180.0),
+     ("longitude_deg", -180.0), ("pitch_below_horizon_deg", 90.0),
+     ("pitch_below_horizon_deg", -90.0), ("heading_deg", 0.0), ("height_sigma_m", 0.0),
+     ("frame_index", 0)],
+)
+def test_limites_validos_framemeta(field_name, valid_limit):
+    """Los extremos de cada rango se admiten (su pareja no válida está en el test siguiente)."""
+    FrameMeta(**{**VALID_FRAME_FIELDS, field_name: valid_limit})
+
+
+@pytest.mark.parametrize(
+    "field_name, invalid_value",
+    [("frame_id", ""), ("timestamp_utc", NAIVE_INSTANT), ("latitude_deg", NAN),
+     ("latitude_deg", 90.001), ("longitude_deg", -180.001), ("camera_height_m", 0.0),
+     ("camera_height_m", -1.0), ("height_sigma_m", -0.1), ("height_sigma_m", INF),
+     ("pitch_below_horizon_deg", 90.001), ("heading_deg", 360.0), ("heading_deg", -0.001),
+     ("roll_deg", NAN), ("frame_index", -1)],
+)
+def test_i10_framemeta_rechaza_valores_no_validos(field_name, invalid_value):
+    """I-10: hora sin zona, coordenadas fuera de rango, altura ≤ 0, σ negativa,
+    rumbo fuera de [0, 360), NaN, fotograma negativo o identificador vacío: ValueError."""
+    with pytest.raises(ValueError, match=field_name):
+        FrameMeta(**{**VALID_FRAME_FIELDS, field_name: invalid_value})
+
+
+def test_detection_valida():
+    """Una anotación (confianza None) y una predicción (confianza 0,9) se crean."""
+    Detection(**VALID_DETECTION_FIELDS)
+    Detection(**{**VALID_DETECTION_FIELDS, "confidence": 0.9})
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [dict(right_px=100.0),        # ancho 0
+     dict(right_px=90.0),         # derecha antes que izquierda
+     dict(bottom_px=200.0),       # alto 0
+     dict(left_px=NAN),
+     dict(confidence=1.2),
+     dict(confidence=-0.1),
+     dict(detection_id=""),
+     dict(frame_id="")],
+)
+def test_i11_detection_rechaza_valores_no_validos(changes):
+    """I-11: caja sin ancho o alto, NaN, confianza fuera de [0, 1] o identificador
+    vacío: ValueError."""
+    with pytest.raises(ValueError):
+        Detection(**{**VALID_DETECTION_FIELDS, **changes})

@@ -33,11 +33,14 @@ Dos términos:
 
 import copy
 import warnings
+from pathlib import Path
 
 import numpy as np
 from pycocotools import mask as coco_mask
 from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
+
+from tfg_uas_ais.datamodel import Detection
 
 # Ids de las categorías de SeaDronesSee que forman la clase «embarcación»; los
 # asigna el fichero de anotaciones de SeaDronesSee (instances_val.json).
@@ -196,6 +199,37 @@ def convert_predictions_to_coco(image_id, boxes_xyxy, confidences, category_id=V
             }
         )
     return predictions
+
+
+def convert_yolo_boxes_to_detections(frame_id, boxes_xyxy, confidences):
+    """Convierte las cajas de YOLO de una imagen en ``Detection`` (para georreferenciarlas).
+
+    ``boxes_xyxy``: una fila ``[izquierda, arriba, derecha, abajo]`` por caja,
+    como ``boxes.xyxy`` de Ultralytics. Identificador:
+    ``{nombre sin extensión}_yolo_{posición con 3 cifras}`` (p. ej.
+    ``3464_yolo_000``), en el orden en que llegan las cajas (Ultralytics las
+    da de mayor a menor confianza), así que es reproducible.
+    """
+    boxes = np.asarray(boxes_xyxy, dtype=float).reshape(-1, 4)
+    confidences = np.asarray(confidences, dtype=float).reshape(-1)
+    if len(boxes) != len(confidences):
+        raise ValueError(f"{len(boxes)} cajas y {len(confidences)} confianzas: deben coincidir")
+    image_name = Path(frame_id).stem  # «3464.jpg» → «3464»
+    detections = []
+    for box_index, ((left_px, top_px, right_px, bottom_px), confidence) in enumerate(
+            zip(boxes, confidences)):
+        detections.append(Detection(
+            # Posición con 3 cifras (supuesto nuestro: para que los ids se ordenen
+            # bien como texto hasta 1.000 cajas por imagen; con más, siguen siendo únicos).
+            detection_id=f"{image_name}_yolo_{box_index:03d}",
+            frame_id=frame_id,
+            left_px=float(left_px),
+            top_px=float(top_px),
+            right_px=float(right_px),
+            bottom_px=float(bottom_px),
+            confidence=float(confidence),
+        ))
+    return detections
 
 
 def evaluate_coco(ground_truth, predictions):

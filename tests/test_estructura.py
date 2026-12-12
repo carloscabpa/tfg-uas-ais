@@ -33,12 +33,14 @@ def test_modulo_importable(module_name):
 # --- Dependencias ----------------------------------------------------------------
 # Regla de CLAUDE.md: el núcleo (ais, correlation, georef) nunca importa del
 # simulador (scenarios), porque con datos reales no hay simulador. Lo
-# compartido va en datamodel.py o kinematics.py.
+# compartido va en datamodel.py o kinematics.py. La ingesta (ingest) tampoco:
+# lee datos reales (decisión del autor, 12/12).
 
 PACKAGES_WITHOUT_SIMULATOR = [
     "tfg_uas_ais.ais",
     "tfg_uas_ais.correlation",
     "tfg_uas_ais.georef",
+    "tfg_uas_ais.ingest",
 ]
 
 

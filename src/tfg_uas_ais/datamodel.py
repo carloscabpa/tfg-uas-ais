@@ -1,11 +1,12 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Modelo de datos del núcleo: detecciones, registros AIS, huella y resultados.
+"""Modelo de datos del núcleo: imágenes, detecciones, registros AIS, huella y resultados.
 
-Contiene los tipos que comparten varios módulos: las detecciones situadas en
-el plano, los mensajes y posiciones AIS, la huella de la cámara y los
-resultados de la correlación (que leerán la evaluación y la interfaz).
+Contiene los tipos que comparten varios módulos: la telemetría de cada imagen,
+las cajas detectadas y las detecciones situadas en el plano, los mensajes y
+posiciones AIS, la huella de la cámara y los resultados de la correlación (que
+leerán la evaluación y la interfaz).
 
 Convenciones comunes a todas las clases:
 
@@ -117,6 +118,23 @@ def _validate_non_negative(name: str, value: float) -> None:
         raise ValueError(f"{name} debe ser mayor o igual que 0 (recibido: {value})")
 
 
+def _validate_in_range(name: str, value: float, minimum: float, maximum: float) -> None:
+    """Comprueba que un valor esté entre ``minimum`` y ``maximum``, extremos incluidos.
+
+    Con NaN la comparación da False y el valor se rechaza.
+    """
+    if not minimum <= value <= maximum:
+        raise ValueError(
+            f"{name} debe estar entre {minimum} y {maximum} (recibido: {value})"
+        )
+
+
+def _validate_not_empty(name: str, text: str) -> None:
+    """Comprueba que un identificador sea un texto con contenido (no vacío ni en blanco)."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"{name} debe ser un texto no vacío (recibido: {text!r})")
+
+
 def _validate_utc(name: str, instant: datetime) -> None:
     """Comprueba que un instante tenga zona horaria y desfase UTC 0.
 
@@ -132,6 +150,90 @@ def _validate_utc(name: str, instant: datetime) -> None:
 
 
 # --- Clases del modelo de datos -----------------------------------------------
+
+
+@dataclass(frozen=True)
+class FrameMeta:
+    """Telemetría de una imagen del UAS: cuándo, dónde y hacia dónde miraba la cámara.
+
+    La crea el adaptador de cada dataset (``ingest/``). La latitud y la longitud
+    solo se guardan para la frontera con el exterior: el núcleo trabaja en un
+    plano local con origen en el punto del agua bajo el UAS.
+    """
+
+    frame_id: str  # identificador de la imagen (en SeaDronesSee, el nombre del fichero)
+    timestamp_utc: datetime  # instante de la imagen, en UTC
+    latitude_deg: float  # grados, latitud del UAS según su GPS, en [−90, 90]
+    longitude_deg: float  # grados, longitud del UAS según su GPS, en [−180, 180]
+    camera_height_m: float  # m, altura de la cámara sobre el agua (> 0)
+    # m, incertidumbre de esa altura (σ de una normal, ≥ 0). La pone el adaptador
+    # según lo que sepa de la fuente (en SeaDronesSee, según el lugar de despegue).
+    height_sigma_m: float
+    pitch_below_horizon_deg: float  # grados por debajo del horizonte, en [−90, 90]
+    heading_deg: float  # grados, rumbo de la cámara, 0 = norte, horario, en [0, 360)
+    roll_deg: float  # grados, giro de la imagen; positivo: el lado derecho baja
+    drone: str  # modelo del dron, tal como lo da la fuente
+    site: str | None = None  # lugar de la imagen, si la fuente lo permite saber
+    video_id: str | None = None  # vídeo del que sale la imagen, si es un fotograma
+    frame_index: int | None = None  # número de fotograma dentro del vídeo (≥ 0)
+
+    def __post_init__(self) -> None:
+        """Comprueba los rangos: identificador no vacío, hora en UTC, latitud y
+        longitud válidas, altura > 0, σ ≥ 0, pitch en [−90, 90], rumbo en [0, 360),
+        roll finito y número de fotograma ≥ 0."""
+        _validate_not_empty("frame_id", self.frame_id)
+        _validate_utc("timestamp_utc", self.timestamp_utc)
+        # Rangos geográficos: latitud de polo a polo, longitud media vuelta a cada lado.
+        _validate_in_range("latitude_deg", self.latitude_deg, -90, 90)
+        _validate_in_range("longitude_deg", self.longitude_deg, -180, 180)
+        _validate_positive("camera_height_m", self.camera_height_m)
+        _validate_non_negative("height_sigma_m", self.height_sigma_m)
+        # De mirar recto hacia arriba (−90°) a recto hacia abajo (90°).
+        _validate_in_range("pitch_below_horizon_deg", self.pitch_below_horizon_deg, -90, 90)
+        if not 0 <= self.heading_deg < 360:
+            raise ValueError(
+                f"heading_deg debe estar en el intervalo [0, 360) grados "
+                f"(recibido: {self.heading_deg})"
+            )
+        _validate_finite("roll_deg", self.roll_deg)
+        if self.frame_index is not None and not self.frame_index >= 0:
+            raise ValueError(f"frame_index debe ser ≥ 0 o None (recibido: {self.frame_index})")
+
+
+@dataclass(frozen=True)
+class Detection:
+    """Caja de una embarcación en la imagen, en píxeles (antes de georreferenciarla).
+
+    Sirve igual para las cajas de un detector (YOLO) y para las anotaciones de
+    un dataset. Píxeles en coordenadas continuas: (0, 0) es la esquina superior
+    izquierda de la imagen.
+    """
+
+    detection_id: str  # identificador único de la caja (se conserva en GeoDetection)
+    frame_id: str  # imagen a la que pertenece
+    left_px: float  # px, borde izquierdo
+    top_px: float  # px, borde superior
+    right_px: float  # px, borde derecho (> left_px)
+    bottom_px: float  # px, borde inferior (> top_px)
+    confidence: float | None  # confianza del detector, en [0, 1]; None en una anotación
+    track_id: int | None = None  # reserva para el seguimiento (trabajo futuro, D11)
+
+    def __post_init__(self) -> None:
+        """Comprueba que los identificadores no están vacíos, que la caja es finita y
+        tiene ancho y alto mayores que 0 y que la confianza, si la hay, está en [0, 1]."""
+        _validate_not_empty("detection_id", self.detection_id)
+        _validate_not_empty("frame_id", self.frame_id)
+        for name, value in (("left_px", self.left_px), ("top_px", self.top_px),
+                            ("right_px", self.right_px), ("bottom_px", self.bottom_px)):
+            _validate_finite(name, value)
+        if not (self.right_px > self.left_px and self.bottom_px > self.top_px):
+            raise ValueError(
+                "la caja debe tener ancho y alto mayores que 0 (recibido: "
+                f"left_px={self.left_px}, top_px={self.top_px}, "
+                f"right_px={self.right_px}, bottom_px={self.bottom_px})"
+            )
+        if self.confidence is not None:
+            _validate_in_range("confidence", self.confidence, 0, 1)
 
 
 @dataclass(frozen=True)
