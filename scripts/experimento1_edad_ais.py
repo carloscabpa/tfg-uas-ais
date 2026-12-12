@@ -109,12 +109,13 @@ FIGURE_PANELS = (
     ("pair_wrong", "(D) Pareja equivocada\n(error peligroso + ambigua incorrecta)"),
 )
 
-# Estilo de la figura. Colores: dos primeros tonos de una paleta categórica
-# validada para daltonismo; además cambia el marcador, para que el modo no
-# dependa solo del color (impresión en blanco y negro).
+# Colores de la paleta Okabe-Ito (Okabe e Ito, 2008), diseñada para que la
+# distingan también las personas con daltonismo: azul #0072B2 para el modo
+# normalizado y bermellón #D55E00 para el fijo. Además, cada modo tiene su propio
+# marcador, por si la figura se imprime en blanco y negro.
 MODE_STYLE = {
-    "normalized": {"color": "#2a78d6", "marker": "o"},
-    "fixed": {"color": "#eb6834", "marker": "s"},
+    "normalized": {"color": "#0072B2", "marker": "o"},
+    "fixed": {"color": "#D55E00", "marker": "s"},
 }
 # Grises elegidos por nosotros para que los datos destaquen.
 TEXT_COLOR = "#0b0b0b"

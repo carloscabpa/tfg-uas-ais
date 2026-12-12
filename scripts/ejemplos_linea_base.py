@@ -53,8 +53,16 @@ COCO_SMALL_MAX_AREA_PX2 = 32**2
 # (parámetro extent). 1920 px: el ancho de una pantalla Full HD, suficiente para
 # ver los barcos a página completa (decisión nuestra).
 MAX_BACKGROUND_SIDE_PX = 1920
-GROUND_TRUTH_COLOR = "#1a9641"
-PREDICTION_COLOR = "#d7191c"
+# Colores de la paleta Colors de Ultralytics (ultralytics/utils/plotting.py). El
+# verde #00F344 es el que Ultralytics usa para la clase boat (índice 8 de su
+# paleta), el mismo con el que la app dibuja las detecciones. El magenta #FF6FDD
+# es de la misma paleta (índice 5) y se elige porque contrasta con el agua y con
+# el verde. Sustituyen a la pareja verde-rojo anterior.
+GROUND_TRUTH_COLOR = "#FF6FDD"
+PREDICTION_COLOR = "#00F344"
+# Puntos por pulgada de la imagen PNG: nitidez suficiente en pantalla; la
+# memoria usa el PDF. El mismo valor que las figuras del experimento 1.
+PNG_DPI = 200
 
 
 def summarize_by_image(merged_ground_truth, predictions, confidence_threshold):
@@ -128,8 +136,13 @@ def draw_example(image_path, true_boxes, was_detected, predictions, title, path_
     """
     # Tamaños, grosores y posiciones elegidos a ojo (decisión nuestra) para que
     # la figura se lea bien en la memoria; no afectan a los datos. La caja de la
-    # verdad, más gruesa que la de la predicción, para que se vean las dos
-    # cuando coinciden.
+    # verdad (2,2 puntos), más gruesa que la de la predicción (1,5 puntos), para
+    # que se vean las dos cuando coinciden; en la leyenda, cada muestra con el
+    # grosor de su caja. Leyenda con fondo oscuro, para que se lean los colores
+    # claros, y muestras más largas (handlelength), para que se vea la línea
+    # discontinua.
+    true_box_line_width = 2.2
+    prediction_line_width = 1.5
     with Image.open(image_path) as original_image:
         image_width_px, image_height_px = original_image.size
         background = original_image.convert("RGB")
@@ -148,7 +161,7 @@ def draw_example(image_path, true_boxes, was_detected, predictions, title, path_
                 box_height_px,
                 fill=False,
                 edgecolor=GROUND_TRUTH_COLOR,
-                linewidth=1.8,
+                linewidth=true_box_line_width,
                 linestyle="-" if box_was_detected else "--",
             )
         )
@@ -161,7 +174,7 @@ def draw_example(image_path, true_boxes, was_detected, predictions, title, path_
                 box_height_px,
                 fill=False,
                 edgecolor=PREDICTION_COLOR,
-                linewidth=1.0,
+                linewidth=prediction_line_width,
             )
         )
     panel.set_xlim(0, image_width_px)
@@ -170,21 +183,40 @@ def draw_example(image_path, true_boxes, was_detected, predictions, title, path_
     panel.set_title(title, fontsize=10)
     panel.legend(
         handles=[
-            Line2D([], [], color=GROUND_TRUTH_COLOR, linestyle="-", label="Verdad detectada"),
-            Line2D([], [], color=GROUND_TRUTH_COLOR, linestyle="--", label="Verdad no detectada"),
+            Line2D(
+                [],
+                [],
+                color=GROUND_TRUTH_COLOR,
+                linewidth=true_box_line_width,
+                linestyle="-",
+                label="Verdad detectada",
+            ),
+            Line2D(
+                [],
+                [],
+                color=GROUND_TRUTH_COLOR,
+                linewidth=true_box_line_width,
+                linestyle="--",
+                label="Verdad no detectada",
+            ),
             Line2D(
                 [],
                 [],
                 color=PREDICTION_COLOR,
+                linewidth=prediction_line_width,
                 label=f"Predicción (conf ≥ {DRAWING_CONFIDENCE_THRESHOLD})",
             ),
         ],
         loc="lower right",
         fontsize=8,
+        facecolor="#333333",
+        labelcolor="white",
+        framealpha=0.9,
+        handlelength=4,
     )
     figure.tight_layout()
     path_without_suffix.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(path_without_suffix.with_suffix(".png"), dpi=150)
+    figure.savefig(path_without_suffix.with_suffix(".png"), dpi=PNG_DPI)
     figure.savefig(path_without_suffix.with_suffix(".pdf"))
 
 
