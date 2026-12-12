@@ -27,6 +27,7 @@ crearse (``__post_init__``): si un objeto existe, sus datos son válidos.
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Protocol
 
 # Clases AIS admitidas: A (buques obligados, SOLAS) y B (embarcaciones menores).
 AIS_CLASSES = {"A", "B"}
@@ -202,6 +203,28 @@ class AISPosition:
         _validate_length(self.length_m)
         _validate_utc("message_timestamp_utc", self.message_timestamp_utc)
         _validate_age(self.age_s)
+
+
+class FootprintLike(Protocol):
+    """Cualquier huella de la cámara: lo único que necesita la correlación.
+
+    Un ``Protocol`` dice qué métodos debe tener un objeto, sin obligarle a
+    heredar de nada. Lo cumplen la huella rectangular (``Footprint``, abajo) y
+    la proyectada sobre el agua (``ProjectedFootprint``, en ``georef``). Python
+    no lo comprueba al ejecutar: el contrato lo garantizan los tests, que
+    prueban las dos clases con los mismos casos.
+
+    Contrato de las dos:
+
+    - ``contains``: True si el punto está dentro o en el borde; False fuera o
+      si alguna coordenada es NaN.
+    - ``distance_to_edge_m``: distancia (m) al borde más cercano de un punto de
+      dentro (0 en el borde); ValueError si el punto está fuera o es NaN.
+    """
+
+    def contains(self, x_m: float, y_m: float) -> bool: ...
+
+    def distance_to_edge_m(self, x_m: float, y_m: float) -> float: ...
 
 
 @dataclass(frozen=True)

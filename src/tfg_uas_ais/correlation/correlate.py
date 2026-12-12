@@ -25,7 +25,7 @@ from tfg_uas_ais.datamodel import (
     AISPosition,
     Candidate,
     CorrelationResult,
-    Footprint,
+    FootprintLike,
     GeoDetection,
 )
 
@@ -247,7 +247,7 @@ def build_pair_notes(
     return notes
 
 
-def build_unpaired_ais_notes(ais_position: AISPosition, footprint: Footprint) -> list[str]:
+def build_unpaired_ais_notes(ais_position: AISPosition, footprint: FootprintLike) -> list[str]:
     """Notas de un AIS sin pareja con el centro dentro de la huella.
 
     Comprueba, en este orden:
@@ -273,7 +273,7 @@ def build_unpaired_ais_notes(ais_position: AISPosition, footprint: Footprint) ->
 def correlate(
     detections: Sequence[GeoDetection],
     ais_positions: Sequence[AISPosition],
-    footprint: Footprint,
+    footprint: FootprintLike,
     config: CorrelationConfig,
 ) -> list[CorrelationResult]:
     """Compara las detecciones con las posiciones AIS y clasifica cada caso.

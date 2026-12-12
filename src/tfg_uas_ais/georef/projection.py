@@ -98,10 +98,28 @@ class GeorefConfig:
     # corta el agua a unos 114 m y uno a 3° a unos 190 m). Se ajustará con las
     # incertidumbres de Monte Carlo.
     min_angle_below_horizon_deg: float = 5.0
+    # px, separación máxima entre los puntos del borde de la imagen que se
+    # proyectan para dibujar la huella (decisión del autor). Con 40 px salen
+    # unos 300 puntos. Un lado recto de la imagen sigue siendo recto sobre el
+    # agua, así que el paso solo influye en dónde se empieza a buscar el límite
+    # del tramo rechazado, que después se afina por bisección.
+    edge_step_px: float = 40.0
+    # grados, separación máxima entre los puntos con que se dibuja el arco que
+    # cierra la huella cuando parte de la imagen queda por encima del ángulo
+    # mínimo. Los segmentos rectos entre esos puntos quedan algo por dentro del
+    # arco: como mucho R · (1 − cos(paso / 2)), con R = altura / tan(ángulo
+    # mínimo). Con 0,1° son menos de 0,6 mm incluso en la imagen más alta del
+    # dataset (132 m, R ≈ 1,5 km). Supuesto nuestro.
+    arc_step_deg: float = 0.1
 
     def __post_init__(self) -> None:
-        """Comprueba que el ángulo mínimo es finito y está entre 0 y 90° (sin incluirlos)."""
+        """Comprueba que el ángulo mínimo es finito y está entre 0 y 90° (sin incluirlos)
+        y que los dos pasos de la huella son finitos y mayores que 0."""
         _validate_min_angle(self.min_angle_below_horizon_deg)
+        _require(math.isfinite(self.edge_step_px) and self.edge_step_px > 0,
+                 f"edge_step_px debe ser finito y > 0 px (recibido: {self.edge_step_px})")
+        _require(math.isfinite(self.arc_step_deg) and self.arc_step_deg > 0,
+                 f"arc_step_deg debe ser finito y > 0° (recibido: {self.arc_step_deg})")
 
 
 def compute_focal_length_px(camera: CameraConfig) -> float:
