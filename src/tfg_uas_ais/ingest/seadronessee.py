@@ -141,6 +141,17 @@ def parse_frame_meta(image: dict) -> FrameMeta:
     )
 
 
+def build_annotation_detection_id(image: dict, annotation: dict) -> str:
+    """Identificador de la caja de una anotación: ``{nombre sin extensión}_gt_{id}``.
+
+    Por ejemplo, la anotación 14810 de ``3464.jpg`` da ``3464_gt_14810``. Está
+    aparte para que quien necesite relacionar una caja con su anotación (p. ej.,
+    para saber su categoría) use exactamente el mismo formato.
+    """
+    image_name = Path(image["file_name"]).stem  # «3464.jpg» → «3464»
+    return f"{image_name}_gt_{annotation['id']}"
+
+
 def read_vessel_boxes(coco: dict, image: dict) -> list[Detection]:
     """Cajas de embarcación (``boat`` y ``jetski``) de una imagen como ``Detection``.
 
@@ -150,7 +161,6 @@ def read_vessel_boxes(coco: dict, image: dict) -> list[Detection]:
     Confianza None (es una anotación, no una predicción). Ordenadas por id de
     anotación.
     """
-    image_name = Path(image["file_name"]).stem  # «3464.jpg» → «3464»
     vessel_annotations = sorted(
         (annotation for annotation in coco["annotations"]
          if annotation["image_id"] == image["id"]
@@ -160,7 +170,7 @@ def read_vessel_boxes(coco: dict, image: dict) -> list[Detection]:
     for annotation in vessel_annotations:
         left_px, top_px, width_px, height_px = annotation["bbox"]
         boxes.append(Detection(
-            detection_id=f"{image_name}_gt_{annotation['id']}",
+            detection_id=build_annotation_detection_id(image, annotation),
             frame_id=image["file_name"],
             left_px=float(left_px),
             top_px=float(top_px),

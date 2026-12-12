@@ -1,9 +1,11 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Tests de la georreferenciación de una imagen completa: casos I-07 a I-09, I-12 e I-14.
+"""Tests de la georreferenciación de una imagen completa: casos I-07 a I-09, I-12, I-14 e I-15.
 
 Casos propuestos por Claude y validados por el autor (12/12; excepción a D14).
+I-15 (la estimación completa de cada caja queda en el resultado) lo pidió el
+autor el 12/12.
 Las imágenes se construyen aquí como FrameMeta, sin pasar por el adaptador:
 georef/ no depende de ningún dataset. Imagen de 3840 × 2160 px con 65° de campo
 de visión, ángulo mínimo 5°. En la columna central (1920) y con roll 0, el rayo
@@ -170,3 +172,37 @@ def test_i14_misma_semilla_mismo_resultado():
     first_result = georeference_with_defaults(make_frame(), make_three_boxes())
     repeated_result = georeference_with_defaults(make_frame(), make_three_boxes())
     assert repeated_result == first_result
+
+
+def test_i15_guarda_la_estimacion_completa_de_situadas_y_no_fiables():
+    """I-15: estimate_by_detection_id tiene la estimación de la caja situada y de la no
+    fiable (no de la descartada), idéntica a la de estimate_georef_uncertainty con la
+    misma semilla y en el mismo orden (primero la situada, después la no fiable)."""
+    result = georeference_with_defaults(make_frame(), make_three_boxes())
+    assert set(result.estimate_by_detection_id) == {"3464_gt_1", "3464_gt_2"}
+
+    rng = np.random.default_rng(SEED)
+    lake_error_config = dataclasses.replace(GeorefErrorConfig(), height_sigma_m=1.5)
+    expected_estimate_by_detection_id = {
+        detection_id: estimate_georef_uncertainty(
+            1920.0, bottom_row_px, camera_height_m=10.0, pitch_below_horizon_deg=10.0,
+            heading_deg=0.0, roll_deg=0.0, camera=CAMERA, georef_config=GEOREF_CONFIG,
+            error_config=lake_error_config, rng=rng)
+        for detection_id, bottom_row_px in (("3464_gt_1", 2000.0), ("3464_gt_2", 843.0))}
+    assert result.estimate_by_detection_id == expected_estimate_by_detection_id
+    assert result.estimate_by_detection_id["3464_gt_1"].is_reliable
+    assert not result.estimate_by_detection_id["3464_gt_2"].is_reliable
+
+
+@pytest.mark.parametrize("estimated_ids", [
+    ("3464_gt_1",),                            # falta la no fiable
+    ("3464_gt_1", "3464_gt_2", "3464_gt_3"),   # sobra la descartada
+])
+def test_i15_estimaciones_que_no_cuadran_con_los_grupos_lanzan_error(estimated_ids):
+    """I-15: GeoreferencedFrame exige una estimación por cada caja situada o no fiable,
+    y ninguna más."""
+    result = georeference_with_defaults(make_frame(), make_three_boxes())
+    any_estimate = result.estimate_by_detection_id["3464_gt_1"]
+    with pytest.raises(ValueError):
+        dataclasses.replace(result, estimate_by_detection_id={
+            detection_id: any_estimate for detection_id in estimated_ids})

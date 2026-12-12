@@ -18,6 +18,7 @@ from tfg_uas_ais.datamodel import Detection
 from tfg_uas_ais.ingest.seadronessee import (
     LAKE_CONSTANCE_SITE,
     NORTH_SEA_SITE,
+    build_annotation_detection_id,
     classify_site,
     parse_frame_meta,
     read_vessel_boxes,
@@ -184,3 +185,8 @@ def test_i06_solo_las_embarcaciones_de_esa_imagen():
         Detection(detection_id="3464_gt_14811", frame_id="3464.jpg", left_px=400.0,
                   top_px=500.0, right_px=430.0, bottom_px=510.0, confidence=None),
     ]
+
+
+def test_build_annotation_detection_id():
+    """El identificador de una anotación es {nombre sin extensión}_gt_{id}."""
+    assert build_annotation_detection_id(LAKE_IMAGE, ANNOTATIONS[1]) == "3464_gt_14810"

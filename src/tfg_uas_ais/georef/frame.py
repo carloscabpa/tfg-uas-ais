@@ -22,7 +22,11 @@ import numpy as np
 from tfg_uas_ais.datamodel import Detection, FrameMeta, GeoDetection
 from tfg_uas_ais.georef.footprint import ProjectedFootprint, compute_camera_footprint
 from tfg_uas_ais.georef.projection import CameraConfig, GeorefConfig, compute_reference_pixel
-from tfg_uas_ais.georef.uncertainty import GeorefErrorConfig, estimate_georef_uncertainty
+from tfg_uas_ais.georef.uncertainty import (
+    GeorefErrorConfig,
+    GeorefEstimate,
+    estimate_georef_uncertainty,
+)
 
 
 def _require(condition: bool, error_message: str) -> None:
@@ -36,7 +40,11 @@ class GeoreferencedFrame:
     """Resultado de georreferenciar una imagen.
 
     El lugar de la imagen (``frame.site``) queda disponible para separar los
-    resultados por sitio.
+    resultados por sitio. ``estimate_by_detection_id`` guarda la estimación
+    completa del Monte Carlo (con la σ menor y la fracción de muestras
+    rechazadas) de cada caja situada o no fiable; las descartadas por el ángulo
+    mínimo no tienen estimación. Sirve para describir los resultados (p. ej.,
+    en los CSV de los scripts); la correlación solo usa ``detections``.
     """
 
     frame: FrameMeta  # la telemetría de la imagen
@@ -44,9 +52,14 @@ class GeoreferencedFrame:
     detections: tuple[GeoDetection, ...]  # cajas situadas en el plano, en el orden recibido
     rejected_by_min_angle_ids: tuple[str, ...]  # cajas cuyo píxel queda a menos del ángulo mínimo
     unreliable_ids: tuple[str, ...]  # cajas con demasiadas muestras rechazadas en el Monte Carlo
+    # Estimación completa de cada caja situada o no fiable, por identificador.
+    # Es un diccionario para buscarla por identificador: «frozen» impide
+    # sustituirlo por otro, aunque no cambiar su contenido (nadie lo hace).
+    estimate_by_detection_id: dict[str, GeorefEstimate]
 
     def __post_init__(self) -> None:
-        """Comprueba que los tres grupos son tuplas y que ningún identificador se repite."""
+        """Comprueba que los tres grupos son tuplas, que ningún identificador se repite y
+        que hay una estimación para cada caja situada o no fiable, y solo para ellas."""
         # Tuplas y no listas: una lista se podría cambiar después y el resultado
         # dejaría de ser inmutable.
         _require(isinstance(self.detections, tuple)
@@ -60,6 +73,16 @@ class GeoreferencedFrame:
                    + list(self.rejected_by_min_angle_ids) + list(self.unreliable_ids))
         _require(len(all_ids) == len(set(all_ids)),
                  f"hay identificadores repetidos entre los grupos: {sorted(all_ids)}")
+        # Una estimación por cada caja situada o no fiable, y ninguna más.
+        _require(isinstance(self.estimate_by_detection_id, dict)
+                 and all(isinstance(estimate, GeorefEstimate)
+                         for estimate in self.estimate_by_detection_id.values()),
+                 "estimate_by_detection_id debe ser un diccionario de GeorefEstimate")
+        estimated_ids = ({detection.detection_id for detection in self.detections}
+                         | set(self.unreliable_ids))
+        _require(set(self.estimate_by_detection_id) == estimated_ids,
+                 "estimate_by_detection_id debe tener exactamente las cajas situadas y "
+                 "las no fiables")
 
 
 def georeference_frame(
@@ -100,6 +123,7 @@ def georeference_frame(
     situated_detections = []
     rejected_by_min_angle_ids = []
     unreliable_ids = []
+    estimate_by_detection_id = {}
     for detection in detections:
         column_px, row_px = compute_reference_pixel(
             detection.left_px, detection.top_px, detection.right_px, detection.bottom_px)
@@ -108,7 +132,9 @@ def georeference_frame(
             error_config=frame_error_config, rng=rng)
         if estimate is None:
             rejected_by_min_angle_ids.append(detection.detection_id)
-        elif not estimate.is_reliable:
+            continue  # sin estimación: no hay nada más que guardar
+        estimate_by_detection_id[detection.detection_id] = estimate
+        if not estimate.is_reliable:
             unreliable_ids.append(detection.detection_id)
         else:
             situated_detections.append(GeoDetection(
@@ -120,4 +146,4 @@ def georeference_frame(
     return GeoreferencedFrame(
         frame=frame, footprint=footprint, detections=tuple(situated_detections),
         rejected_by_min_angle_ids=tuple(rejected_by_min_angle_ids),
-        unreliable_ids=tuple(unreliable_ids))
+        unreliable_ids=tuple(unreliable_ids), estimate_by_detection_id=estimate_by_detection_id)
