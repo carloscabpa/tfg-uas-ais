@@ -1,12 +1,13 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Tests de la huella de la cámara: casos H-01 a H-11 y funciones auxiliares.
+"""Tests de la huella de la cámara: casos H-01 a H-12 y funciones auxiliares.
 
 Los casos H-01 a H-11 los propuso Claude y los validó el autor el 12/12
 (excepción a D14). El resto (H-04 con rumbo 90°, H-05 con rumbo y roll, el paso
 del arco en H-11 y las funciones auxiliares) los propuso Claude y el autor los
-validó también el 12/12.
+validó también el 12/12. H-12 (dos esquinas recortadas) y el cambio del arco al
+camino más corto los pidió el autor el 12/12, tras fallar dos imágenes reales.
 
 Datos comunes, salvo que el caso diga otra cosa: imagen de 3840 × 2160 px con
 65° de campo de visión horizontal, rumbo 0°, roll 0°, ángulo mínimo 5°, paso
@@ -33,6 +34,9 @@ from tfg_uas_ais.georef.projection import CameraConfig, GeorefConfig, project_pi
 
 CAMERA = CameraConfig()
 CONFIG = GeorefConfig()
+# px, distancia focal calculada aparte: mitad del ancho (1920 px) / tan(mitad del
+# campo de visión, 32,5°) ≈ 3013,796 px.
+CAMERA_FOCAL_LENGTH_PX = 1920 / math.tan(math.radians(32.5))
 # m, tolerancia al comparar posiciones: los valores esperados están
 # redondeados al milímetro (decisión del autor).
 DISTANCE_TOLERANCE_M = 1e-3
@@ -338,6 +342,52 @@ def test_h11_georef_config_rechaza_pasos_no_validos(invalid_value):
         GeorefConfig(**invalid_value)
 
 
+# --- H-12: dos tramos rechazados (las dos esquinas de arriba) ---------------------------
+
+
+def test_h12_dos_esquinas_recortadas_dan_dos_arcos_cortos():
+    """H-12: telemetría de 12020.jpg de SeaDronesSee (17,4 m, pitch 25,5°, rumbo 100,2°).
+
+    El centro del borde superior baja 25,5 − atan(1080 / 3013,796) ≈ 5,78° (más de 5°):
+    se acepta y queda a 17,4 / tan 5,78° ≈ 171,6 m, antes del arco (R ≈ 198,9 m). Las
+    dos esquinas de arriba bajan menos de 5° y se recortan: hay dos tramos rechazados,
+    uno a cada lado del rumbo, y cada uno se cierra con un arco corto (< 1°). Con la
+    regla anterior (por el lado del rumbo) los dos arcos daban casi la vuelta entera y
+    el polígono no era válido. Caso propuesto por el autor el 12/12.
+    """
+    camera_height_m = 17.4
+    heading_deg = 100.2
+    footprint = compute_footprint_with_defaults(pitch_below_horizon_deg=25.5,
+                                                camera_height_m=camera_height_m,
+                                                heading_deg=heading_deg)
+    assert footprint is not None  # al crearla se comprueba que el polígono es válido
+
+    # Los vértices sobre el arco forman dos grupos estrechos, uno a cada lado del rumbo.
+    arc_radius_m = camera_height_m / math.tan(math.radians(5))
+    arc_azimuths_deg = [compute_azimuth_deg(vertex_m) for vertex_m in footprint.vertices_m
+                        if abs(math.hypot(*vertex_m) - arc_radius_m) < DISTANCE_TOLERANCE_M]
+    left_azimuths_deg = [azimuth_deg for azimuth_deg in arc_azimuths_deg if azimuth_deg < heading_deg]
+    right_azimuths_deg = [azimuth_deg for azimuth_deg in arc_azimuths_deg
+                          if azimuth_deg > heading_deg]
+    assert left_azimuths_deg and right_azimuths_deg
+    assert len(left_azimuths_deg) + len(right_azimuths_deg) == len(arc_azimuths_deg)
+    # Cada grupo abarca menos de 1° (el tramo de la esquina) y queda a menos de 45° del
+    # rumbo (la mitad del campo de visión, 32,5°, con margen).
+    for azimuths_deg in (left_azimuths_deg, right_azimuths_deg):
+        assert max(azimuths_deg) - min(azimuths_deg) < 1.0
+        assert all(abs(azimuth_deg - heading_deg) < 45 for azimuth_deg in azimuths_deg)
+
+    # En la dirección del rumbo, el borde de la huella es el lado de arriba de la
+    # imagen (≈ 171,6 m), no el arco.
+    top_depression_deg = 25.5 - math.degrees(math.atan(1080 / CAMERA_FOCAL_LENGTH_PX))
+    top_distance_m = camera_height_m / math.tan(math.radians(top_depression_deg))
+    heading_rad = math.radians(heading_deg)
+    for distance_m, expected_inside in ((top_distance_m - 0.1, True),
+                                        (top_distance_m + 0.1, False)):
+        assert footprint.contains(distance_m * math.sin(heading_rad),
+                                  distance_m * math.cos(heading_rad)) == expected_inside
+
+
 # --- Funciones auxiliares ---------------------------------------------------------------
 
 
@@ -381,10 +431,10 @@ ARC_START_330_M = (100 * math.sin(math.radians(330)), 100 * math.cos(math.radian
 ARC_END_30_M = (100 * math.sin(math.radians(30)), 100 * math.cos(math.radians(30)))
 
 
-def test_arco_va_por_el_lado_del_rumbo():
-    """De 330° a 30° con rumbo 0°, el arco pasa por el norte: todos los puntos a
-    100 m, entre 330° y 30°, en orden y separados como mucho 0,1°."""
-    arc_points = build_arc_points(ARC_START_330_M, ARC_END_30_M, radius_m=100.0, heading_deg=0.0,
+def test_arco_va_por_el_camino_mas_corto():
+    """De 330° a 30°, el arco va por el camino corto (60°, por el norte): todos los
+    puntos a 100 m, entre 330° y 30°, en orden y separados como mucho 0,1°."""
+    arc_points = build_arc_points(ARC_START_330_M, ARC_END_30_M, radius_m=100.0,
                                   arc_step_deg=0.1)
     assert arc_points  # no vacío
     for point_m in arc_points:
@@ -398,12 +448,31 @@ def test_arco_va_por_el_lado_del_rumbo():
     assert max(steps_deg) <= 0.1 + ANGLE_TOLERANCE_DEG
 
 
-def test_arco_con_rumbo_contrario_da_la_vuelta_por_el_otro_lado():
-    """Los mismos extremos con rumbo 180°: el arco va por el sur (fuera de
-    330°–30°), en sentido antihorario visto desde arriba."""
-    arc_points = build_arc_points(ARC_START_330_M, ARC_END_30_M, radius_m=100.0,
-                                  heading_deg=180.0, arc_step_deg=0.1)
-    angles_from_start_deg = [(330 - compute_azimuth_deg(point_m)) % 360 for point_m in arc_points]
-    assert all(0 < angle_deg < 300 for angle_deg in angles_from_start_deg)
+def test_arco_al_reves_tambien_va_por_el_norte():
+    """Los mismos extremos al revés (de 30° a 330°): el camino corto sigue siendo el del
+    norte, ahora en sentido antihorario visto desde arriba. Sustituye al test que, con
+    la regla anterior (por el lado del rumbo) y rumbo 180°, esperaba el camino largo
+    por el sur (cambio aprobado por el autor el 12/12)."""
+    arc_points = build_arc_points(ARC_END_30_M, ARC_START_330_M, radius_m=100.0,
+                                  arc_step_deg=0.1)
+    # Ángulos medidos desde 30° hacia atrás para que crezcan sin saltar de 0° a 359°.
+    angles_from_start_deg = [(30 - compute_azimuth_deg(point_m)) % 360 for point_m in arc_points]
+    assert all(0 < angle_deg < 60 for angle_deg in angles_from_start_deg)
     assert angles_from_start_deg == sorted(angles_from_start_deg)
-    assert any(abs(compute_azimuth_deg(point_m) - 180) < 0.1 for point_m in arc_points)
+    assert not any(abs(compute_azimuth_deg(point_m) - 180) < 1 for point_m in arc_points)
+
+
+@pytest.mark.parametrize(
+    "end_azimuth_deg, expected_middle_azimuth_deg",
+    [(180.0, 90.0),     # justo media vuelta: en sentido horario, por el este
+     (180.2, 270.1)])   # 0,2° más: el horario ya es el largo; antihorario, por el oeste
+def test_arco_frontera_de_media_vuelta(end_azimuth_deg, expected_middle_azimuth_deg):
+    """Frontera de la regla del camino corto: de 0° a 180° (los dos caminos miden lo
+    mismo) se gira en sentido horario; de 0° a 180,2°, en el antihorario. Se mira el
+    punto central del arco."""
+    end_point_m = (100 * math.sin(math.radians(end_azimuth_deg)),
+                   100 * math.cos(math.radians(end_azimuth_deg)))
+    arc_points = build_arc_points((0.0, 100.0), end_point_m, radius_m=100.0, arc_step_deg=0.1)
+    middle_point_m = arc_points[len(arc_points) // 2]
+    assert compute_azimuth_deg(middle_point_m) == pytest.approx(expected_middle_azimuth_deg,
+                                                                abs=0.1)

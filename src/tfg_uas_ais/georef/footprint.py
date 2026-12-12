@@ -171,31 +171,34 @@ def build_arc_points(
     end_point_m: tuple[float, float],
     *,
     radius_m: float,
-    heading_deg: float,
     arc_step_deg: float,
 ) -> list[tuple[float, float]]:
     """Puntos del arco de radio ``radius_m`` centrado en el origen, de la dirección de
     ``start_point_m`` a la de ``end_point_m`` (sin incluirlas), en orden.
 
     Hay dos maneras de ir de una dirección a otra (en sentido horario o
-    antihorario): se toma la que pasa por la dirección hacia la que mira la
-    cámara (``heading_deg``). Dos puntos seguidos están como mucho a
-    ``arc_step_deg`` vistos desde el origen.
+    antihorario): se toma la más corta. Motivo: vista desde el punto bajo el
+    UAS, la huella abarca como mucho el campo de visión más el roll (unos
+    65–70°), así que ningún arco de la huella supera los 180°; el camino largo
+    daría una vuelta por detrás del UAS y el polígono se cruzaría consigo mismo.
+    Con dos tramos rechazados (p. ej., las dos esquinas de arriba), cada arco es
+    corto y queda a un lado del rumbo. Si los dos caminos miden 180°, se gira
+    en sentido horario (no ocurre en la huella). Dos puntos seguidos están como
+    mucho a ``arc_step_deg`` vistos desde el origen.
     """
     # Paso 1: direcciones de los dos extremos, en grados desde el norte.
     start_azimuth_deg = _compute_azimuth_deg(start_point_m)
     end_azimuth_deg = _compute_azimuth_deg(end_point_m)
     # Paso 2: cuántos grados hay que girar en sentido horario para ir del
-    # extremo inicial al final, y a cuántos grados del inicial está el rumbo en
-    # ese mismo sentido. «% 360» deja los dos en [0, 360).
+    # extremo inicial al final. «% 360» lo deja en [0, 360).
     clockwise_sweep_deg = (end_azimuth_deg - start_azimuth_deg) % 360
-    heading_from_start_deg = (heading_deg - start_azimuth_deg) % 360
-    # Paso 3: si el rumbo cae dentro del giro horario, se gira en ese sentido
-    # (grados positivos); si no, en el contrario (grados negativos).
-    if heading_from_start_deg <= clockwise_sweep_deg:
+    # Paso 3: si el giro horario no pasa de media vuelta (180°), es el corto y se
+    # gira en ese sentido (grados positivos); si pasa, el corto es el contrario
+    # (grados negativos: lo que falta para la vuelta completa, 360°).
+    if clockwise_sweep_deg <= 180:
         sweep_deg = clockwise_sweep_deg
     else:
-        sweep_deg = -((start_azimuth_deg - end_azimuth_deg) % 360)
+        sweep_deg = clockwise_sweep_deg - 360
     # Paso 4: puntos repartidos por igual, sin superar arc_step_deg entre dos
     # seguidos; no se incluyen los extremos (los pone quien llama).
     n_segments = math.ceil(abs(sweep_deg) / arc_step_deg)
@@ -278,12 +281,12 @@ def compute_camera_footprint(
                     vertices_m.append(exit_point_m)
             elif is_accepted[next_index]:
                 # Termina el tramo rechazado: límite exacto de entrada y, entre
-                # la salida y la entrada, el arco por el lado al que mira la cámara.
+                # la salida y la entrada, el arco por el camino más corto.
                 entry_pixel = find_limit_pixel(perimeter_pixels[next_index],
                                                perimeter_pixels[index], **projection_arguments)
                 entry_point_m = project_pixel_to_water(*entry_pixel, **projection_arguments)
                 vertices_m.extend(build_arc_points(exit_point_m, entry_point_m,
-                                                   radius_m=arc_radius_m, heading_deg=heading_deg,
+                                                   radius_m=arc_radius_m,
                                                    arc_step_deg=config.arc_step_deg))
                 vertices_m.append(entry_point_m)
 
