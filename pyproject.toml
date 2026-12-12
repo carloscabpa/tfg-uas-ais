@@ -10,6 +10,7 @@ dependencies = [
     "numpy>=2.4.6",
     "pycocotools>=2.0.11",
     "scipy>=1.17.1",
+    "shapely>=2.2.0",
     "streamlit>=1.67.0",
     "ultralytics>=8.4.208",
 ]
