@@ -11,9 +11,12 @@ import pytest
 
 from tfg_uas_ais.kinematics import compute_velocity_components
 from tfg_uas_ais.scenarios.generator import (
+    MMSI_POOL,
+    MMSI_PREFIX,
     Footprint,
     ScenarioConfig,
     Vessel,
+    assign_ais_identities,
     build_footprint_from_config,
     generate_ais_messages,
     generate_detections,
@@ -582,3 +585,92 @@ def test_escenario_inmutable():
     scenario = generate_scenario(CONFIG, 0)
     with pytest.raises(FrozenInstanceError):
         scenario.detections = ()
+
+
+# --- Reparto de AIS, clases y MMSI (assign_ais_identities, 13/12) ------------------
+# Se extrajo de generate_vessels para reutilizarlo en el experimento híbrido.
+# GEN-02 compara con una copia congelada del código de antes (commit 543bca0).
+
+
+def generate_vessels_before_extraction(config, rng):
+    """Copia congelada de generate_vessels antes de extraer assign_ais_identities.
+
+    No se toca: es la referencia con la que se comprueba que el cambio no altera
+    los barcos ni el orden de los números aleatorios.
+    """
+    vessel_count = config.n_vessels
+    n_without_ais = round(vessel_count * config.fraction_without_ais)
+    n_with_ais = vessel_count - n_without_ais
+    n_class_b = round(n_with_ais * config.fraction_class_b)
+    east_positions_m = rng.uniform(-config.zone_east_extent_m / 2,
+                                   config.zone_east_extent_m / 2, size=vessel_count)
+    north_positions_m = rng.uniform(-config.zone_north_extent_m / 2,
+                                    config.zone_north_extent_m / 2, size=vessel_count)
+    sog_values_mps = rng.uniform(config.sog_min_mps, config.sog_max_mps, size=vessel_count)
+    cog_values_deg = rng.uniform(0.0, 360.0, size=vessel_count)
+    shuffled_indices = rng.permutation(vessel_count)
+    indices_with_ais = shuffled_indices[n_without_ais:]
+    ais_class_by_vessel = {int(vessel_index): ("B" if position_in_list < n_class_b else "A")
+                           for position_in_list, vessel_index in enumerate(indices_with_ais)}
+    mmsi_suffixes = rng.choice(MMSI_POOL, size=n_with_ais, replace=False)
+    mmsi_by_vessel = {int(vessel_index): MMSI_PREFIX + int(suffix)
+                      for vessel_index, suffix in zip(indices_with_ais, mmsi_suffixes)}
+    vessels = []
+    for vessel_index in range(vessel_count):
+        has_ais = vessel_index in ais_class_by_vessel
+        vessels.append(Vessel(
+            vessel_id=vessel_index, x_m=float(east_positions_m[vessel_index]),
+            y_m=float(north_positions_m[vessel_index]),
+            sog_mps=float(sog_values_mps[vessel_index]),
+            cog_deg=float(cog_values_deg[vessel_index]), has_ais=has_ais,
+            mmsi=mmsi_by_vessel.get(vessel_index),
+            ais_class=ais_class_by_vessel.get(vessel_index)))
+    return tuple(vessels)
+
+
+def test_gen01_assign_ais_identities_numero_exacto():
+    """GEN-01: con 5 barcos, 20 % sin AIS y la mitad de clase B: 1 sin AIS, 2 de
+    clase B y 2 de clase A; MMSI distintos, de 9 cifras y con prefijo 224."""
+    ais_class_by_vessel, mmsi_by_vessel = assign_ais_identities(
+        5, replace(CONFIG, fraction_without_ais=0.2, fraction_class_b=0.5),
+        np.random.default_rng(7))
+    assert set(ais_class_by_vessel) == set(mmsi_by_vessel)
+    assert len(ais_class_by_vessel) == 4  # 5 − round(5 × 0,2) = 4 con AIS
+    assert sorted(ais_class_by_vessel.values()) == ["A", "A", "B", "B"]
+    assert set(ais_class_by_vessel) <= set(range(5))
+    assert len(set(mmsi_by_vessel.values())) == 4
+    assert all(224_000_000 <= mmsi < 225_000_000 for mmsi in mmsi_by_vessel.values())
+
+
+@pytest.mark.parametrize("config", [
+    CONFIG,
+    replace(CONFIG, n_vessels=5),
+    replace(CONFIG, n_vessels=7, fraction_without_ais=0.5, fraction_class_b=0.3),
+    replace(CONFIG, n_vessels=3, fraction_without_ais=0.0, fraction_class_b=1.0),
+])
+def test_gen02_generate_vessels_igual_que_antes_de_extraer(config):
+    """GEN-02: para las semillas 0–99, generate_vessels da los mismos barcos que la
+    copia congelada y deja el generador aleatorio en el mismo punto (el siguiente
+    número sorteado coincide), así que los mensajes y detecciones no cambian."""
+    for seed in range(100):
+        rng_now = np.random.default_rng(seed)
+        rng_before = np.random.default_rng(seed)
+        assert generate_vessels(config, rng_now) == generate_vessels_before_extraction(
+            config, rng_before)
+        assert rng_now.random() == rng_before.random()
+
+
+def test_gen03_prefijo_de_mmsi_configurable():
+    """GEN-03: con prefijo 225 (otro MID de España), todos los MMSI empiezan por 225."""
+    _, mmsi_by_vessel = assign_ais_identities(20, CONFIG, np.random.default_rng(3),
+                                              mmsi_prefix=225_000_000)
+    assert mmsi_by_vessel
+    assert all(225_000_000 <= mmsi < 226_000_000 for mmsi in mmsi_by_vessel.values())
+
+
+@pytest.mark.parametrize("invalid_prefix", [224_000_001, 22_400_000, 1_000_000_000, -224_000_000])
+def test_gen04_prefijo_que_no_da_nueve_cifras_lanza_error(invalid_prefix):
+    """GEN-04: el prefijo debe dejar libres las 6 últimas cifras y dar MMSI de 9
+    cifras; si no, ValueError."""
+    with pytest.raises(ValueError, match="mmsi_prefix"):
+        assign_ais_identities(5, CONFIG, np.random.default_rng(0), mmsi_prefix=invalid_prefix)

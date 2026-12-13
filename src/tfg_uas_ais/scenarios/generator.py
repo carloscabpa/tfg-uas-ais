@@ -245,24 +245,60 @@ def build_footprint_from_config(config: ScenarioConfig) -> Footprint:
                      north_extent_m=config.footprint_north_extent_m)
 
 
+def assign_ais_identities(
+    n_vessels: int, config: ScenarioConfig, rng: np.random.Generator, *,
+    mmsi_prefix: int = MMSI_PREFIX,
+) -> tuple[dict[int, str], dict[int, int]]:
+    """Decide qué barcos llevan AIS, de qué clase y con qué MMSI.
+
+    - El número de barcos sin AIS y de clase B es exacto: se redondea
+      N × proporción con ``round`` (redondeo bancario: los empates .5 van al par).
+      Las proporciones son las de ``config``.
+    - Quiénes no llevan AIS y quiénes son de clase B se decide barajando los
+      índices, para que no sean siempre los primeros.
+    - MMSI distintos de 9 cifras: ``mmsi_prefix`` más 6 cifras sorteadas. Por
+      defecto, el prefijo español 224; el experimento híbrido usa 225 (otro
+      prefijo de España) para los barcos de fuera de la foto, de modo que nunca
+      coincidan con los de dentro.
+
+    Devuelve ``(ais_class_by_vessel, mmsi_by_vessel)``: clase ("A" o "B") y
+    MMSI de cada barco con AIS, por su índice (0 … n_vessels − 1). Los barcos
+    sin AIS no aparecen. Extrae dos sorteos, siempre en este orden: una
+    permutación de los índices y los sufijos de los MMSI.
+    """
+    # Un MMSI tiene 9 cifras; el prefijo deja libres las 6 últimas (MMSI_POOL).
+    _require(100_000_000 <= mmsi_prefix <= 999_000_000 and mmsi_prefix % MMSI_POOL == 0,
+             f"mmsi_prefix debe tener 9 cifras y acabar en 6 ceros (recibido: {mmsi_prefix})")
+    n_without_ais = round(n_vessels * config.fraction_without_ais)
+    n_with_ais = n_vessels - n_without_ais
+    n_class_b = round(n_with_ais * config.fraction_class_b)
+
+    # Reparto de AIS y clases: los n_without_ais primeros índices barajados no
+    # llevan AIS; de los restantes, los n_class_b primeros son de clase B.
+    shuffled_indices = rng.permutation(n_vessels)
+    indices_with_ais = shuffled_indices[n_without_ais:]
+    ais_class_by_vessel = {int(vessel_index): ("B" if position_in_list < n_class_b else "A")
+                           for position_in_list, vessel_index in enumerate(indices_with_ais)}
+
+    # Un MMSI distinto para cada barco con AIS, en el mismo orden que indices_with_ais.
+    mmsi_suffixes = rng.choice(MMSI_POOL, size=n_with_ais, replace=False)
+    mmsi_by_vessel = {int(vessel_index): mmsi_prefix + int(suffix)
+                      for vessel_index, suffix in zip(indices_with_ais, mmsi_suffixes)}
+    return ais_class_by_vessel, mmsi_by_vessel
+
+
 def generate_vessels(config: ScenarioConfig, rng: np.random.Generator) -> tuple[Vessel, ...]:
     """Genera los barcos del escenario con su estado real.
 
     - Posiciones uniformes en la zona, centrada en el origen.
     - Velocidad uniforme en [sog_min_mps, sog_max_mps) y rumbo uniforme en [0, 360).
-    - El número de barcos sin AIS y de clase B es exacto: se redondea
-      N × proporción con ``round`` (redondeo bancario: los empates .5 van al par).
-    - Quiénes no llevan AIS y quiénes son de clase B se decide barajando los
-      índices, para que no sean siempre los primeros.
-    - MMSI distintos de 9 cifras con prefijo español 224.
+    - AIS, clase y MMSI con ``assign_ais_identities`` (número exacto de barcos
+      sin AIS y de clase B, MMSI españoles distintos).
 
     El orden en que se extraen los números aleatorios es fijo: cambiarlo
     cambiaría los escenarios generados con una misma semilla.
     """
     vessel_count = config.n_vessels
-    n_without_ais = round(vessel_count * config.fraction_without_ais)
-    n_with_ais = vessel_count - n_without_ais
-    n_class_b = round(n_with_ais * config.fraction_class_b)
 
     # Estado real de los barcos.
     east_positions_m = rng.uniform(-config.zone_east_extent_m / 2,
@@ -272,17 +308,8 @@ def generate_vessels(config: ScenarioConfig, rng: np.random.Generator) -> tuple[
     sog_values_mps = rng.uniform(config.sog_min_mps, config.sog_max_mps, size=vessel_count)
     cog_values_deg = rng.uniform(0.0, 360.0, size=vessel_count)
 
-    # Reparto de AIS y clases: los n_without_ais primeros índices barajados no
-    # llevan AIS; de los restantes, los n_class_b primeros son de clase B.
-    shuffled_indices = rng.permutation(vessel_count)
-    indices_with_ais = shuffled_indices[n_without_ais:]
-    ais_class_by_vessel = {int(vessel_index): ("B" if position_in_list < n_class_b else "A")
-                           for position_in_list, vessel_index in enumerate(indices_with_ais)}
-
-    # Un MMSI distinto para cada barco con AIS, en el mismo orden que indices_with_ais.
-    mmsi_suffixes = rng.choice(MMSI_POOL, size=n_with_ais, replace=False)
-    mmsi_by_vessel = {int(vessel_index): MMSI_PREFIX + int(suffix)
-                      for vessel_index, suffix in zip(indices_with_ais, mmsi_suffixes)}
+    # AIS, clase y MMSI (después del estado real, como antes de extraer la función).
+    ais_class_by_vessel, mmsi_by_vessel = assign_ais_identities(vessel_count, config, rng)
 
     vessels = []
     for vessel_index in range(vessel_count):
