@@ -145,6 +145,76 @@ def compute_reference_pixel(
     return ((left_px + right_px) / 2, bottom_px)  # mitad entre izquierda y derecha, abajo
 
 
+def compute_ray_directions_enu(
+    column_px: float,
+    row_px: float,
+    *,
+    pitch_below_horizon_deg: np.ndarray,
+    heading_deg: np.ndarray,
+    roll_deg: np.ndarray,
+    horizontal_fov_deg: np.ndarray,
+    image_width_px: int,
+    image_height_px: int,
+) -> np.ndarray:
+    """Direcciones (vectores unitarios este, norte, arriba) de los rayos que salen por un
+    mismo píxel con N orientaciones de la cámara y N campos de visión distintos.
+
+    Devuelve un array N × 3: la fila i es el rayo de la orientación i. Es la
+    versión para muchas muestras a la vez (Monte Carlo): NumPy y SciPy hacen las
+    N cuentas de una vez, mucho más rápido que un bucle de Python. Las funciones
+    de un solo rayo la llaman con N = 1, así que el convenio de los giros está
+    escrito solo aquí.
+
+    Lanza ValueError si los cuatro arrays no son de una dimensión y de la misma
+    longitud, o si algún campo de visión no está estrictamente entre 0 y 180°.
+    No comprueba el resto de los datos: lo hace quien la llama.
+    """
+    # Paso 0: los cuatro arrays, como arrays de NumPy de números reales, y de la
+    # misma longitud (una orientación completa por muestra).
+    pitch_deg = np.asarray(pitch_below_horizon_deg, dtype=float)
+    heading_samples_deg = np.asarray(heading_deg, dtype=float)
+    roll_samples_deg = np.asarray(roll_deg, dtype=float)
+    fov_deg = np.asarray(horizontal_fov_deg, dtype=float)
+    _require(pitch_deg.ndim == 1
+             and pitch_deg.shape == heading_samples_deg.shape == roll_samples_deg.shape
+             == fov_deg.shape,
+             f"pitch, rumbo, roll y campo de visión deben ser arrays de una dimensión y de la "
+             f"misma longitud (recibido: {pitch_deg.shape}, {heading_samples_deg.shape}, "
+             f"{roll_samples_deg.shape}, {fov_deg.shape})")
+    # Una cámara pinhole no puede abarcar 180° o más (como en CameraConfig).
+    _require(bool(np.all((fov_deg > 0) & (fov_deg < 180))),
+             "cada campo de visión debe estar entre 0 y 180° sin incluirlos")
+    n_rays = len(pitch_deg)
+
+    # Paso 1: el rayo en los ejes de la cámara. La imagen es como una pantalla
+    # a una distancia igual a la focal: el píxel está a (columna − centro) a la
+    # derecha y a (fila − centro) hacia abajo del eje de la cámara. La focal de
+    # cada muestra sale de su campo de visión, con la misma fórmula que
+    # compute_focal_length_px: (ancho/2) / tan(campo de visión/2).
+    focal_px = (image_width_px / 2) / np.tan(np.radians(fov_deg / 2))
+    ray_camera = np.column_stack([np.full(n_rays, column_px - image_width_px / 2),
+                                  np.full(n_rays, row_px - image_height_px / 2),
+                                  focal_px])
+    # Paso 2: los mismos rayos con la cámara nivelada mirando al norte.
+    ray_level_north = CAMERA_TO_LEVEL_NORTH.apply(ray_camera)
+    # Paso 3: los tres giros sobre los ejes fijos (minúsculas en "yxz"), en este
+    # orden: roll alrededor del norte, pitch alrededor del este, rumbo alrededor
+    # de la vertical. Un ángulo positivo gira en sentido antihorario visto desde
+    # la punta del eje, así que:
+    # - pitch con signo menos: el giro positivo levantaría la vista y queremos bajarla;
+    # - rumbo con signo menos: el giro positivo va del norte al oeste y el rumbo
+    #   va del norte al este (sentido horario);
+    # - roll sin signo: el giro positivo baja el lado este, que es el lado derecho
+    #   de la imagen (nuestro convenio).
+    # Con N filas de ángulos, Rotation guarda N giros y aplica a cada rayo el suyo.
+    camera_attitudes = Rotation.from_euler(
+        "yxz", np.column_stack([roll_samples_deg, -pitch_deg, -heading_samples_deg]),
+        degrees=True)
+    ray_enu = camera_attitudes.apply(ray_level_north)
+    # Paso 4: longitud 1 (cada fila dividida por su longitud); solo importa la dirección.
+    return ray_enu / np.linalg.norm(ray_enu, axis=1, keepdims=True)
+
+
 def compute_ray_direction_enu(
     column_px: float,
     row_px: float,
@@ -156,32 +226,68 @@ def compute_ray_direction_enu(
 ) -> np.ndarray:
     """Dirección (vector unitario este, norte, arriba) del rayo que sale de la cámara por ese píxel.
 
-    No valida los datos: lo hace project_pixel_to_water, que es la función que
-    se usa desde fuera.
+    Es compute_ray_directions_enu con una sola orientación (N = 1). No valida
+    los datos: lo hace project_pixel_to_water, que es la función que se usa
+    desde fuera.
     """
-    focal_px = compute_focal_length_px(camera)
-    # Paso 1: el rayo en los ejes de la cámara. La imagen es como una pantalla
-    # a una distancia igual a la focal: el píxel está a (columna − centro) a la
-    # derecha y a (fila − centro) hacia abajo del eje de la cámara.
-    ray_camera = np.array([column_px - camera.image_width_px / 2,
-                           row_px - camera.image_height_px / 2,
-                           focal_px])
-    # Paso 2: el mismo rayo con la cámara nivelada mirando al norte.
-    ray_level_north = CAMERA_TO_LEVEL_NORTH.apply(ray_camera)
-    # Paso 3: los tres giros sobre los ejes fijos (minúsculas en "yxz"), en este
-    # orden: roll alrededor del norte, pitch alrededor del este, rumbo alrededor
-    # de la vertical. Un ángulo positivo gira en sentido antihorario visto desde
-    # la punta del eje, así que:
-    # - pitch con signo menos: el giro positivo levantaría la vista y queremos bajarla;
-    # - rumbo con signo menos: el giro positivo va del norte al oeste y el rumbo
-    #   va del norte al este (sentido horario);
-    # - roll sin signo: el giro positivo baja el lado este, que es el lado derecho
-    #   de la imagen (nuestro convenio).
-    camera_attitude = Rotation.from_euler(
-        "yxz", [roll_deg, -pitch_below_horizon_deg, -heading_deg], degrees=True)
-    ray_enu = camera_attitude.apply(ray_level_north)
-    # Paso 4: longitud 1; solo importa la dirección.
-    return ray_enu / np.linalg.norm(ray_enu)
+    ray_directions_enu = compute_ray_directions_enu(
+        column_px, row_px, pitch_below_horizon_deg=np.array([pitch_below_horizon_deg]),
+        heading_deg=np.array([heading_deg]), roll_deg=np.array([roll_deg]),
+        horizontal_fov_deg=np.array([camera.horizontal_fov_deg]),
+        image_width_px=camera.image_width_px, image_height_px=camera.image_height_px)
+    return ray_directions_enu[0]  # la única fila
+
+
+def intersect_rays_with_water(
+    ray_directions_enu: np.ndarray,
+    camera_heights_m: np.ndarray,
+    min_angle_below_horizon_deg: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Punto del agua donde corta cada rayo, para N rayos a la vez.
+
+    ``ray_directions_enu`` es N × 3 (vectores unitarios este, norte, arriba) y
+    ``camera_heights_m`` tiene N alturas: la cámara de la fila i está en
+    (0, 0, altura i). Devuelve dos arrays:
+
+    - los puntos (N × 2, x este e y norte en metros), con NaN en las filas rechazadas;
+    - si cada rayo se acepta (N valores True/False).
+
+    Un rayo se rechaza si baja menos de ``min_angle_below_horizon_deg`` por
+    debajo del horizonte (incluye los horizontales y los que suben, que nunca
+    llegan al agua) o si su altura es 0 o negativa (la cámara estaría bajo el
+    agua; solo pasa con alturas perturbadas en el Monte Carlo). Es la única
+    regla de rechazo de georef/: la usan la proyección de un píxel y el Monte Carlo.
+
+    Lanza ValueError si las formas no casan o si el ángulo mínimo no está
+    estrictamente entre 0 y 90°.
+    """
+    ray_directions = np.asarray(ray_directions_enu, dtype=float)
+    heights_m = np.asarray(camera_heights_m, dtype=float)
+    _require(ray_directions.ndim == 2 and ray_directions.shape[1] == 3
+             and heights_m.shape == (len(ray_directions),),
+             f"hacen falta N rayos de 3 componentes y N alturas (recibido: rayos "
+             f"{ray_directions.shape}, alturas {heights_m.shape})")
+    _validate_min_angle(min_angle_below_horizon_deg)
+    east_components = ray_directions[:, 0]
+    north_components = ray_directions[:, 1]
+    up_components = ray_directions[:, 2]
+
+    # Paso 1: cuántos grados baja cada rayo por debajo del horizonte: lo que baja
+    # (−arriba) frente a lo que avanza en horizontal. Negativo si sube.
+    horizontal_components = np.hypot(east_components, north_components)
+    angles_below_horizon_deg = np.degrees(np.arctan2(-up_components, horizontal_components))
+    # Paso 2: se aceptan los que bajan al menos el ángulo mínimo desde una altura positiva.
+    accepted = (angles_below_horizon_deg >= min_angle_below_horizon_deg) & (heights_m > 0)
+
+    # Paso 3: corte con el agua de los aceptados. La cámara está en
+    # (0, 0, altura) y el rayo avanza t veces su dirección; llega al agua
+    # (altura 0) cuando altura + t · arriba = 0, es decir, t = −altura / arriba.
+    # El paso 2 garantiza que arriba < 0 en los aceptados, así que t es positivo.
+    points_m = np.full((len(ray_directions), 2), np.nan)
+    distances_along_ray_m = -heights_m[accepted] / up_components[accepted]
+    points_m[accepted, 0] = distances_along_ray_m * east_components[accepted]
+    points_m[accepted, 1] = distances_along_ray_m * north_components[accepted]
+    return points_m, accepted
 
 
 def project_pixel_to_water(
@@ -224,19 +330,12 @@ def project_pixel_to_water(
     ray_enu = compute_ray_direction_enu(
         column_px, row_px, pitch_below_horizon_deg=pitch_below_horizon_deg,
         heading_deg=heading_deg, roll_deg=roll_deg, camera=camera)
-    east_component, north_component, up_component = ray_enu
 
-    # Paso 3: cuántos grados baja el rayo por debajo del horizonte: lo que baja
-    # (−arriba) frente a lo que avanza en horizontal. Negativo si sube.
-    horizontal_component = math.hypot(east_component, north_component)
-    angle_below_horizon_deg = math.degrees(math.atan2(-up_component, horizontal_component))
-    if angle_below_horizon_deg < min_angle_below_horizon_deg:
+    # Paso 3: corte con el agua, con la misma regla de rechazo que el Monte
+    # Carlo (intersect_rays_with_water, con un solo rayo: N = 1).
+    points_m, accepted = intersect_rays_with_water(
+        ray_enu[np.newaxis, :], np.array([camera_height_m]), min_angle_below_horizon_deg)
+    if not accepted[0]:
         return None  # demasiado cerca del horizonte, horizontal o por encima
-
-    # Paso 4: corte con el agua. La cámara está en (0, 0, camera_height_m) y el
-    # rayo avanza t veces su dirección; llega al agua (altura 0) cuando
-    # camera_height_m + t · up_component = 0, es decir, t = −camera_height_m / up_component.
-    # El paso 3 garantiza que up_component < 0, así que t es positivo.
-    distance_along_ray_m = -camera_height_m / up_component
-    return (float(distance_along_ray_m * east_component),
-            float(distance_along_ray_m * north_component))
+    # Como float de Python (no de NumPy), igual que antes de vectorizar.
+    return (float(points_m[0, 0]), float(points_m[0, 1]))

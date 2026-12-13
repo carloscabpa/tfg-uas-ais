@@ -27,13 +27,18 @@ Este módulo no importa nada del simulador (``scenarios``): con datos reales
 no lo hay.
 """
 
-import dataclasses
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from tfg_uas_ais.georef.projection import CameraConfig, GeorefConfig, project_pixel_to_water
+from tfg_uas_ais.georef.projection import (
+    CameraConfig,
+    GeorefConfig,
+    compute_ray_directions_enu,
+    intersect_rays_with_water,
+    project_pixel_to_water,
+)
 
 # Columnas del sorteo: una por cada error que se perturba (7 en total), siempre
 # en este orden. No se debe cambiar el orden: cada error recibiría otros
@@ -221,18 +226,32 @@ def project_perturbed_samples(
     """Proyecta el píxel ``n_samples`` veces con los datos del vuelo perturbados.
 
     Devuelve los puntos de las muestras válidas (array N × 2, en metros, con el
-    error de GPS ya sumado) y el número de muestras rechazadas.
+    error de GPS ya sumado, en el orden del sorteo) y el número de muestras
+    rechazadas.
 
     Sorteo: una sola llamada a ``rng.standard_normal((n_samples, 7))``, con las
     columnas siempre en este orden: pitch, roll, rumbo, campo de visión,
     altura, GPS este y GPS norte. Cada columna se multiplica por su σ. Aunque
     una σ valga 0 se sortea igual: así, al cambiar un error, los demás reciben
     los mismos números aleatorios (números aleatorios comunes).
+
+    Las muestras se proyectan todas a la vez (vectorizado, ≈ 1 ms en lugar de
+    ≈ 23 ms con un bucle por muestra); el resultado es el mismo, muestra a
+    muestra (tests V-03).
     """
-    # Paso 1: la altura nominal tiene que ser válida; si no, todas las muestras
-    # se rechazarían en silencio en lugar de avisar del error.
+    # Paso 1: los datos nominales tienen que ser válidos; si no, todas las
+    # muestras se rechazarían en silencio en lugar de avisar del error. Antes de
+    # vectorizar lo comprobaba project_pixel_to_water en cada muestra.
     _require(math.isfinite(camera_height_m) and camera_height_m > 0,
              f"camera_height_m debe ser finita y > 0 m (recibido: {camera_height_m})")
+    for argument_name, value in (("column_px", column_px), ("row_px", row_px),
+                                 ("pitch_below_horizon_deg", pitch_below_horizon_deg),
+                                 ("heading_deg", heading_deg), ("roll_deg", roll_deg)):
+        _require(math.isfinite(value), f"{argument_name} debe ser finito (recibido: {value})")
+    # El borde cuenta como dentro, como en project_pixel_to_water.
+    _require(0 <= column_px <= camera.image_width_px and 0 <= row_px <= camera.image_height_px,
+             f"el píxel ({column_px}, {row_px}) está fuera de la imagen de "
+             f"{camera.image_width_px} × {camera.image_height_px} px")
 
     # Paso 2: sorteo único y valores perturbados de cada muestra (valor nominal
     # + σ · número aleatorio de su columna).
@@ -254,31 +273,27 @@ def project_perturbed_samples(
     gps_east_errors_m = error_config.gps_sigma_per_axis_m * standard_normals[:, GPS_EAST_COLUMN]
     gps_north_errors_m = error_config.gps_sigma_per_axis_m * standard_normals[:, GPS_NORTH_COLUMN]
 
-    # Paso 3: proyectar cada muestra con su propia cámara (su campo de visión).
-    valid_points_m = []
-    n_rejected = 0
-    for sample_index in range(n_samples):
-        sample_height_m = float(height_samples_m[sample_index])
-        if sample_height_m <= 0:
-            n_rejected += 1  # la cámara quedaría bajo el agua: muestra rechazada
-            continue
-        sample_camera = dataclasses.replace(
-            camera, horizontal_fov_deg=float(fov_samples_deg[sample_index]))
-        sample_point_m = project_pixel_to_water(
-            column_px, row_px, camera_height_m=sample_height_m,
-            pitch_below_horizon_deg=float(pitch_samples_deg[sample_index]),
-            heading_deg=float(heading_samples_deg[sample_index]),
-            roll_deg=float(roll_samples_deg[sample_index]), camera=sample_camera,
-            min_angle_below_horizon_deg=georef_config.min_angle_below_horizon_deg)
-        if sample_point_m is None:
-            n_rejected += 1  # rayo a menos del ángulo mínimo: muestra rechazada
-            continue
-        valid_points_m.append((sample_point_m[0] + gps_east_errors_m[sample_index],
-                               sample_point_m[1] + gps_north_errors_m[sample_index]))
+    # Paso 3: los rayos de todas las muestras a la vez, cada una con su
+    # orientación y su campo de visión.
+    ray_directions_enu = compute_ray_directions_enu(
+        column_px, row_px, pitch_below_horizon_deg=pitch_samples_deg,
+        heading_deg=heading_samples_deg, roll_deg=roll_samples_deg,
+        horizontal_fov_deg=fov_samples_deg, image_width_px=camera.image_width_px,
+        image_height_px=camera.image_height_px)
 
-    # Paso 4: los puntos como array N × 2 (reshape para que, sin puntos válidos,
-    # siga teniendo dos columnas).
-    return np.array(valid_points_m, dtype=float).reshape(-1, 2), n_rejected
+    # Paso 4: corte con el agua, cada rayo desde su altura. Se rechazan las
+    # muestras con el rayo a menos del ángulo mínimo y las de altura ≤ 0 (la
+    # cámara quedaría bajo el agua).
+    points_m, accepted = intersect_rays_with_water(
+        ray_directions_enu, height_samples_m, georef_config.min_angle_below_horizon_deg)
+
+    # Paso 5: el error de GPS se suma a las aceptadas; las rechazadas se quitan
+    # (conservando el orden del sorteo). Con ninguna aceptada queda un array
+    # vacío de 2 columnas.
+    gps_errors_m = np.column_stack([gps_east_errors_m, gps_north_errors_m])
+    valid_points_m = points_m[accepted] + gps_errors_m[accepted]
+    n_rejected = int(n_samples - np.count_nonzero(accepted))
+    return valid_points_m, n_rejected
 
 
 def estimate_georef_uncertainty(
