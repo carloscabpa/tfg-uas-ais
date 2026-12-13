@@ -94,7 +94,7 @@ def test_hev02_falso_positivo_sin_ais_no_es_discrepancia_correcta():
 @pytest.mark.parametrize("results, true_mmsi_by_detection, false_positive_ids", [
     ([make_result("deteccion_sin_ais", "d1")], {"d1": None}, {"d1"}),  # identidad y falso positivo
     ([], {}, {"d_fp"}),                                                 # falta el falso positivo
-    ([make_result("deteccion_sin_ais", "d_x")], {}, set()),             # ni verdad ni falso positivo
+    ([make_result("deteccion_sin_ais", "d_x")], {}, set()),             # no está en ninguno
     ([make_result("deteccion_sin_ais", "d_fp"), make_result("deteccion_sin_ais", "d_fp")],
      {}, {"d_fp"}),                                                     # falso positivo repetido
 ])
@@ -258,13 +258,15 @@ def test_hev07_metricas_por_barco_totales_y_por_clase():
                make_vessel(2, MMSI_3, "A"), make_vessel(3, MMSI_OUTSIDE, "B"),
                make_vessel(4), make_vessel(5)]
     results = [make_result("compatible", "d0", MMSI_1), make_result("ambigua", "d1", MMSI_2),
-               make_result("compatible", "d2", MMSI_OUTSIDE), make_result("deteccion_sin_ais", "d4"),
+               make_result("compatible", "d2", MMSI_OUTSIDE),
+               make_result("deteccion_sin_ais", "d4"),
                make_result("ambigua", "d5", MMSI_3), make_result("compatible", "d_fp", 1)]
     counts = count_vessel_outcomes(results, {"d0": 0, "d1": 1, "d2": 2, "d4": 4, "d5": 5}, vessels)
+    # Pareja correcta (acierto + ambigua correcta): barcos 0 y 1, como en el experimento 1.
     assert counts == {
-        "n_with_ais": 4, "n_compatible_right": 1,
-        "n_with_ais_class_a": 2, "n_compatible_right_class_a": 1,
-        "n_with_ais_class_b": 2, "n_compatible_right_class_b": 0,
+        "n_with_ais": 4, "n_compatible_right": 1, "n_pair_right": 2,
+        "n_with_ais_class_a": 2, "n_compatible_right_class_a": 1, "n_pair_right_class_a": 1,
+        "n_with_ais_class_b": 2, "n_compatible_right_class_b": 0, "n_pair_right_class_b": 1,
         "n_without_ais": 2, "n_no_ais_right": 1}
 
 

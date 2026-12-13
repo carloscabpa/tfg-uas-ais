@@ -27,8 +27,8 @@ Amplía la de ``outcomes.py`` con lo que trae un detector real:
 
 - **Métricas por barco anotado** (``count_vessel_outcomes``), la comparación
   principal entre detectores: de los barcos con AIS, cuántos acaban en acierto
-  (en total y por clase A y B); de los barcos sin AIS, cuántos salen como
-  discrepancia correcta. Un barco que el detector no ve cuenta como fallo.
+  y cuántos en pareja correcta (en total y por clase A y B); de los barcos sin
+  AIS, cuántos salen como discrepancia correcta. Un barco que el detector no ve cuenta como fallo.
 - **Intervalo de una diferencia pareada por imagen**
   (``compute_paired_frame_bootstrap_difference``): para comparar dos brazos
   (dos detectores, o clase B frente a A) sobre las mismas imágenes.
@@ -166,7 +166,8 @@ def evaluate_ais_without_detection(
     Devuelve los recuentos, la precisión (aciertos / informados) y la
     exhaustividad (aciertos / los que debían informarse); None si no hay casos.
     """
-    reported_mmsis = [result.ais.mmsi for result in results if result.category == "ais_sin_deteccion"]
+    reported_mmsis = [result.ais.mmsi for result in results
+                      if result.category == "ais_sin_deteccion"]
     _require(len(reported_mmsis) == len(set(reported_mmsis)),
              "un MMSI aparece más de una vez como «ais_sin_deteccion»")
     reported = set(reported_mmsis)
@@ -188,8 +189,9 @@ def count_vessel_outcomes(
     results: Sequence[CorrelationResult], true_vessel_id_by_detection: dict[str, int],
     vessels: Sequence[Vessel],
 ) -> dict[str, int]:
-    """Recuentos por barco anotado: con AIS, cuántos en acierto; sin AIS, cuántos
-    como discrepancia correcta.
+    """Recuentos por barco anotado: con AIS, cuántos en acierto y cuántos en pareja
+    correcta (acierto + ambigua correcta, para comparar con el experimento 1);
+    sin AIS, cuántos como discrepancia correcta.
 
     ``vessels`` son los barcos que cuentan (en el experimento, los observables:
     situados o no fiables). ``true_vessel_id_by_detection`` da el barco de cada
@@ -215,9 +217,9 @@ def count_vessel_outcomes(
                  f"el barco {vessel_id} tiene más de una detección")
         result_by_vessel_id[vessel_id] = result
 
-    counts = {"n_with_ais": 0, "n_compatible_right": 0,
-              "n_with_ais_class_a": 0, "n_compatible_right_class_a": 0,
-              "n_with_ais_class_b": 0, "n_compatible_right_class_b": 0,
+    counts = {"n_with_ais": 0, "n_compatible_right": 0, "n_pair_right": 0,
+              "n_with_ais_class_a": 0, "n_compatible_right_class_a": 0, "n_pair_right_class_a": 0,
+              "n_with_ais_class_b": 0, "n_compatible_right_class_b": 0, "n_pair_right_class_b": 0,
               "n_without_ais": 0, "n_no_ais_right": 0}
     for vessel in vessels:
         result = result_by_vessel_id.get(vessel.vessel_id)
@@ -226,13 +228,16 @@ def count_vessel_outcomes(
             counts["n_no_ais_right"] += int(result is not None
                                             and result.category == "deteccion_sin_ais")
             continue
-        is_right = (result is not None and result.category == "compatible"
-                    and result.ais.mmsi == vessel.mmsi)
+        # Pareja con su propio MMSI: «compatible» es acierto; «compatible» o
+        # «ambigua» es pareja correcta (la métrica del experimento 1).
+        is_paired_with_own_mmsi = (result is not None and result.ais is not None
+                                   and result.ais.mmsi == vessel.mmsi)
+        is_right = is_paired_with_own_mmsi and result.category == "compatible"
         class_suffix = "_class_a" if vessel.ais_class == "A" else "_class_b"
-        counts["n_with_ais"] += 1
-        counts["n_compatible_right"] += int(is_right)
-        counts["n_with_ais" + class_suffix] += 1
-        counts["n_compatible_right" + class_suffix] += int(is_right)
+        for suffix in ("", class_suffix):
+            counts["n_with_ais" + suffix] += 1
+            counts["n_compatible_right" + suffix] += int(is_right)
+            counts["n_pair_right" + suffix] += int(is_paired_with_own_mmsi)
     return counts
 
 
