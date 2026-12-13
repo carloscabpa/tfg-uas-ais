@@ -10,6 +10,7 @@ import pytest
 # scripts/ está en las rutas de búsqueda gracias a tests/conftest.py.
 import comparar_detectores
 import experimento2_hibrido
+import linea_base_sahi
 from tfg_uas_ais.detection.coco_eval import VESSEL_CATEGORY_ID, merge_vessel_categories
 from tfg_uas_ais.ingest.seadronessee import COMPLETE_FORMAT_FIELD, EXCLUDED_DRONE
 
@@ -192,3 +193,23 @@ def test_cmp08_build_report():
     assert report.count("| uno |") == 2 * 3 + 3  # 3 tablas en 2 grupos + 3 de precisión
     assert "## Todas las imágenes (2 imágenes, 4 barcos)" in report
     assert "Barcos por tamaño de COCO: small 1, medium 2, large 1." in report
+    assert "Aviso" not in report
+
+
+def test_cmp08_aviso_si_un_detector_solo_guardo_cajas_de_025():
+    """CMP-08b: con sahi_greedynmm (que solo guardó cajas con confianza ≥ 0,25), el
+    informe avisa de que su AP no se puede comparar."""
+    comparison_rows = comparar_detectores.build_comparison_rows(
+        make_ground_truth(), {"sahi_greedynmm": make_first_image_predictions()},
+        {"todas": [1, 2], "hibrido": [1], "fuera_del_hibrido": [1]}, {"sahi_greedynmm": 0.5},
+        operating_confidence=0.25, network_view_imgsz=300)
+    report = comparar_detectores.build_report(comparison_rows)
+    assert report.startswith("Aviso: sahi_greedynmm solo guardó cajas con confianza ≥ 0,25")
+
+
+def test_cmp08_greedynmm_con_su_carpeta():
+    """CMP-08c: la carpeta de sahi_greedynmm es la de su variante en linea_base_sahi.py."""
+    assert (comparar_detectores.RUN_DIR_BY_DETECTOR["sahi_greedynmm"]
+            == linea_base_sahi.SAHI_VARIANT_BY_NAME["greedynmm"].output_dir)
+    assert (comparar_detectores.RUN_DIR_BY_DETECTOR["sahi"]
+            == linea_base_sahi.SAHI_VARIANT_BY_NAME["nms"].output_dir)

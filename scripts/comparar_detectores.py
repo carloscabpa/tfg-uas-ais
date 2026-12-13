@@ -1,7 +1,7 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Comparación de los detectores: YOLO26n a 640 y a 1280 px, y con SAHI.
+"""Comparación de los detectores: YOLO26n a 640 y a 1280 px, y con SAHI (NMS y GREEDYNMM).
 
 Lee las predicciones ya guardadas por ``linea_base_yolo.py`` y
 ``linea_base_sahi.py`` (no vuelve a ejecutar ningún modelo) y las evalúa todas
@@ -53,14 +53,19 @@ RUN_DIR_BY_DETECTOR = {
     "yolo_640": Path("runs/linea_base_yolo/imgsz640"),
     "yolo_1280": Path("runs/linea_base_yolo/imgsz1280"),
     "sahi": Path("runs/linea_base_sahi"),
+    "sahi_greedynmm": Path("runs/linea_base_sahi_greedynmm"),
 }
+# Detectores que solo guardaron cajas con confianza ≥ 0,25 (la variante GREEDYNMM de
+# linea_base_sahi.py): su AP y su recall «≥0,001» salen recortados y no se pueden
+# comparar con los de los demás; sí su recall y su precisión con ≥ 0,25.
+DETECTORS_SAVED_AT_OPERATING_CONFIDENCE = ("sahi_greedynmm",)
 OUTPUT_DIR = Path("runs/linea_base_sahi")
 # Confianza mínima con la que se usan las cajas en el experimento 2 (MIN_CONFIDENCE
 # de experimento2_hibrido.py): el valor por defecto de Ultralytics para predecir.
 OPERATING_CONFIDENCE = 0.25
 # Lado largo con el que se mide el tamaño «como lo ve la red»: el de YOLO a 1280,
 # el detector del experimento 2. Decisión nuestra: la misma referencia para los
-# tres detectores, para que sus filas se puedan comparar.
+# cuatro detectores, para que sus filas se puedan comparar.
 NETWORK_VIEW_IMGSZ = 1280
 # Grupos de imágenes, en el orden de las tablas.
 ALL_IMAGES = "todas"
@@ -207,8 +212,15 @@ def format_markdown_table(comparison_rows: list[dict], subset: str, columns) -> 
 
 
 def build_report(comparison_rows: list[dict]) -> str:
-    """Las tablas que se imprimen y se guardan en ``comparacion_detectores.md``."""
+    """Las tablas que se imprimen y se guardan en ``comparacion_detectores.md``, con un
+    aviso si hay detectores de ``DETECTORS_SAVED_AT_OPERATING_CONFIDENCE``."""
     sections = []
+    truncated_detectors = [detector for detector in DETECTORS_SAVED_AT_OPERATING_CONFIDENCE
+                           if any(row["detector"] == detector for row in comparison_rows)]
+    if truncated_detectors:
+        sections.append(f"Aviso: {', '.join(truncated_detectors)} solo guardó cajas con "
+                        "confianza ≥ 0,25; su AP y su recall «≥0,001» están recortados y no "
+                        "se comparan con los de los demás detectores.")
     for subset, title in ((ALL_IMAGES, "Todas las imágenes"),
                           (HYBRID_IMAGES, "Imágenes del experimento híbrido")):
         first_row = next(row for row in comparison_rows if row["subset"] == subset)
@@ -241,7 +253,7 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 
 
 def main():
-    """Evalúa los tres detectores en los tres grupos de imágenes, imprime las
+    """Evalúa los detectores en los tres grupos de imágenes, imprime las
     tablas y guarda el CSV y el Markdown."""
     original_ground_truth = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
     merged_ground_truth, _ = merge_vessel_categories(original_ground_truth)
