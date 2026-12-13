@@ -911,13 +911,14 @@ def draw_interval_figure(summary_rows: list[dict], metrics_and_titles, detectors
         panel.set_ylim(0, 100)
         style_panel(panel)
     panels[0].set_ylabel("%", color=SECONDARY_TEXT_COLOR)
-    # Leyenda debajo de los paneles, para que no tape los puntos.
+    # Leyenda debajo de los paneles (para que no tape los puntos) y, debajo de
+    # ella, la nota (para que no se monten en las figuras estrechas).
     figure.legend(*panels[0].get_legend_handles_labels(), loc="lower center",
-                  ncol=len(point_keys), frameon=False, fontsize=7)
+                  bbox_to_anchor=(0.5, 0.05), ncol=len(point_keys), frameon=False, fontsize=7)
     figure.suptitle(title, fontsize=10, color=TEXT_COLOR)
     figure.text(0.01, 0.01, "Barras: intervalo del 95 % (bootstrap por imagen).", fontsize=7,
                 color=SECONDARY_TEXT_COLOR)
-    figure.tight_layout(rect=(0, 0.1, 1, 0.93))
+    figure.tight_layout(rect=(0, 0.14, 1, 0.93))
     return save_figure(figure, path_without_suffix)
 
 
