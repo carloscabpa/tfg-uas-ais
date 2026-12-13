@@ -272,29 +272,37 @@ def group_by_image(items):
     return items_by_image
 
 
-def match_one_to_one(predictions, true_boxes):
-    """Empareja las predicciones y las cajas verdaderas de **una** imagen.
+def match_predictions_to_true_boxes(predictions, true_boxes):
+    """Parejas predicción–caja verdadera de **una** imagen, uno a uno.
 
     Regla de ``SUBCATEGORY_RECALL_RULE``: predicciones por confianza
     descendente; cada una toma la caja verdadera aún libre de mayor IoU, si
     ese IoU es ≥ ``RECALL_IOU_THRESHOLD``. El IoU se calcula con la misma función
     que usa COCOeval (``pycocotools.mask.iou``), con ``iscrowd = 0``.
 
-    Devuelve una lista de booleanos, uno por caja verdadera y en su orden:
-    ``True`` si se ha emparejado con alguna predicción. Como el emparejamiento
-    es uno a uno, las predicciones emparejadas son tantas como los ``True``.
+    Devuelve una lista de parejas ``(prediction_index, true_box_index)``: la
+    posición de la predicción **en la lista recibida** (no en el orden por
+    confianza) y la de su caja verdadera, en el orden en que se forman (de mayor
+    a menor confianza). Las predicciones y cajas que no salen no tienen pareja.
+    La usan ``match_one_to_one`` y el experimento híbrido (identidad de las cajas
+    de YOLO).
     """
     if len(predictions) == 0 or len(true_boxes) == 0:
-        return [False] * len(true_boxes)
-    # sorted es estable: con la misma confianza se mantiene el orden de llegada.
-    predictions = sorted(predictions, key=lambda prediction: prediction["score"], reverse=True)
+        return []
+    # Posiciones de las predicciones por confianza descendente. sorted es estable
+    # (también con reverse=True): con la misma confianza se mantiene el orden de llegada.
+    prediction_order = sorted(range(len(predictions)),
+                              key=lambda prediction_index: predictions[prediction_index]["score"],
+                              reverse=True)
     iou_matrix = coco_mask.iou(
-        [prediction["bbox"] for prediction in predictions],
+        [predictions[prediction_index]["bbox"] for prediction_index in prediction_order],
         [annotation["bbox"] for annotation in true_boxes],
         [0] * len(true_boxes),  # iscrowd = 0 en todas
     )
     is_matched = [False] * len(true_boxes)
-    for prediction_ious in iou_matrix:  # una fila por predicción, de mayor a menor confianza
+    pairs = []
+    # Una fila de IoU por predicción, de mayor a menor confianza.
+    for prediction_index, prediction_ious in zip(prediction_order, iou_matrix):
         candidate_box_indices = [
             box_index
             for box_index in range(len(true_boxes))
@@ -306,7 +314,21 @@ def match_one_to_one(predictions, true_boxes):
                 candidate_box_indices, key=lambda box_index: prediction_ious[box_index]
             )
             is_matched[best_box_index] = True
-    return is_matched
+            pairs.append((prediction_index, best_box_index))
+    return pairs
+
+
+def match_one_to_one(predictions, true_boxes):
+    """Empareja las predicciones y las cajas verdaderas de **una** imagen.
+
+    Misma regla que ``match_predictions_to_true_boxes``. Devuelve una lista de
+    booleanos, uno por caja verdadera y en su orden: ``True`` si se ha
+    emparejado con alguna predicción. Como el emparejamiento es uno a uno, las
+    predicciones emparejadas son tantas como los ``True``.
+    """
+    matched_box_indices = {box_index for _, box_index in
+                           match_predictions_to_true_boxes(predictions, true_boxes)}
+    return [box_index in matched_box_indices for box_index in range(len(true_boxes))]
 
 
 def compute_recall_by_subcategory(

@@ -18,6 +18,7 @@ from tfg_uas_ais.detection.coco_eval import (
     find_class_index,
     group_by_image,
     match_one_to_one,
+    match_predictions_to_true_boxes,
     merge_vessel_categories,
 )
 
@@ -254,6 +255,64 @@ def test_match_one_to_one_sin_predicciones_o_sin_verdad():
     true_boxes = group_by_image(merged_ground_truth["annotations"])[10]
     assert match_one_to_one([], true_boxes) == [False, False]
     assert match_one_to_one([make_prediction(20, [0, 0, 5, 5], 0.9)], []) == []
+
+
+# --- match_predictions_to_true_boxes (DET-04, experimento 2) ---
+# Devuelve las parejas (índice de la predicción en la lista recibida, índice de la
+# caja verdadera) con la misma regla que match_one_to_one.
+
+
+def make_overlapping_boat_and_jetski():
+    """Boat B = x 0..10 y jetski J = x 4..14, de 10 de alto (los del test de la regla)."""
+    return [{"bbox": [0, 0, 10, 10]}, {"bbox": [4, 0, 10, 10]}]
+
+
+def test_det04_parejas_con_el_indice_de_llegada():
+    """DET-04a: la floja (0,3, índice 0) llega antes que la fuerte (0,9, índice 1).
+    La fuerte va primero y toma J (mayor IoU); la floja se queda sin pareja. La
+    pareja lleva el índice de la fuerte en la lista recibida: (1, 1)."""
+    weak_prediction = make_prediction(1, [4, 0, 10, 10], 0.3)
+    strong_prediction = make_prediction(1, [3, 0, 10, 10], 0.9)
+    assert match_predictions_to_true_boxes(
+        [weak_prediction, strong_prediction], make_overlapping_boat_and_jetski()) == [(1, 1)]
+
+
+@pytest.mark.parametrize("box_height, expected_pairs", [
+    (20, [(0, 0)]),    # IoU = 800 / 1600 = 0,5: en el límite, se empareja
+    (19.6, []),        # IoU = 784 / 1600 = 0,49: justo por debajo, no
+])
+def test_det04_iou_en_el_limite(box_height, expected_pairs):
+    """DET-04b: frontera de IoU 0,5 con la caja verdadera de 40 × 40."""
+    true_boxes = [{"bbox": [10, 10, 40, 40]}]
+    assert match_predictions_to_true_boxes(
+        [make_prediction(10, [10, 10, 40, box_height], 0.9)], true_boxes) == expected_pairs
+
+
+def test_det04_dos_predicciones_sobre_el_mismo_barco():
+    """DET-04c: la de más confianza (índice 1) se lleva el barco aunque la otra
+    coincida exactamente; uno a uno, la otra se queda sin pareja."""
+    exact_but_weaker = make_prediction(10, [10, 10, 40, 40], 0.8)
+    shifted_but_stronger = make_prediction(10, [12, 10, 40, 40], 0.9)
+    assert match_predictions_to_true_boxes(
+        [exact_but_weaker, shifted_but_stronger], [{"bbox": [10, 10, 40, 40]}]) == [(1, 0)]
+
+
+def test_det04_sin_predicciones_o_sin_verdad():
+    """DET-04d: sin predicciones o sin cajas verdaderas no hay parejas."""
+    assert match_predictions_to_true_boxes([], [{"bbox": [0, 0, 5, 5]}]) == []
+    assert match_predictions_to_true_boxes([make_prediction(1, [0, 0, 5, 5], 0.9)], []) == []
+
+
+def test_det04_match_one_to_one_coincide_con_las_parejas():
+    """DET-04e: match_one_to_one marca exactamente las cajas que salen en las parejas."""
+    predictions = [make_prediction(1, [4, 0, 10, 10], 0.3), make_prediction(1, [3, 0, 10, 10], 0.9),
+                   make_prediction(1, [0, 0, 10, 10], 0.5)]
+    true_boxes = make_overlapping_boat_and_jetski()
+    matched_box_indices = {box_index for _, box_index in
+                           match_predictions_to_true_boxes(predictions, true_boxes)}
+    assert match_one_to_one(predictions, true_boxes) == [
+        box_index in matched_box_indices for box_index in range(len(true_boxes))]
+    assert matched_box_indices == {0, 1}
 
 
 # --- compute_recall_by_subcategory ---
