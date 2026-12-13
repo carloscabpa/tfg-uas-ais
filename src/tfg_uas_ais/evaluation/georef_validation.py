@@ -231,7 +231,11 @@ def summarize_trials(trial_rows: list[dict], *, rng: np.random.Generator,
         unreliable_errors_m, HIGH_PERCENTILE)
 
     # Cobertura: círculo (error / σ) y Mahalanobis, con sus dos intervalos.
-    frame_keys = sorted({row["frame_key"] for row in situated_rows})
+    # Las filas situadas se agrupan por fotograma una sola vez (para el bootstrap).
+    situated_rows_by_frame_key = {}
+    for row in situated_rows:
+        situated_rows_by_frame_key.setdefault(row["frame_key"], []).append(row)
+    frame_keys = sorted(situated_rows_by_frame_key)
     for method, column in (("circle", "normalized_error"), ("mahalanobis", "mahalanobis_distance")):
         for sigma_multiple in SIGMA_MULTIPLES:
             prefix = f"{method}_within_{sigma_multiple}sigma"
@@ -249,10 +253,10 @@ def summarize_trials(trial_rows: list[dict], *, rng: np.random.Generator,
                 # Con un solo fotograma no hay bootstrap por fotograma.
                 summary[prefix + "_bootstrap_low"] = summary[prefix + "_bootstrap_high"] = None
                 continue
-            inside_by_frame = [count_within([row[column] for row in situated_rows
-                                             if row["frame_key"] == frame_key],
+            inside_by_frame = [count_within([row[column]
+                                             for row in situated_rows_by_frame_key[frame_key]],
                                             sigma_multiple)[0] for frame_key in frame_keys]
-            total_by_frame = [sum(1 for row in situated_rows if row["frame_key"] == frame_key)
+            total_by_frame = [len(situated_rows_by_frame_key[frame_key])
                               for frame_key in frame_keys]
             summary[prefix + "_bootstrap_low"], summary[prefix + "_bootstrap_high"] = (
                 compute_frame_bootstrap_interval(inside_by_frame, total_by_frame, rng=rng,
