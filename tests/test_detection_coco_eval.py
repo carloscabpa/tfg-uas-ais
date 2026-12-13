@@ -11,15 +11,20 @@ from tfg_uas_ais.detection.coco_eval import (
     VESSEL_CATEGORY_ID,
     VESSEL_CATEGORY_NAME,
     build_image_id_by_file_name,
+    compute_precision,
+    compute_recall_by_size,
     compute_recall_by_subcategory,
     convert_predictions_to_coco,
     convert_yolo_boxes_to_detections,
     evaluate_coco,
+    find_area_sizes,
     find_class_index,
     group_by_image,
     match_one_to_one,
     match_predictions_to_true_boxes,
     merge_vessel_categories,
+    scale_areas_to_network_input,
+    select_ground_truth_images,
 )
 
 
@@ -409,6 +414,158 @@ def test_recall_none_si_no_hay_verdad_de_esa_subcategoria():
         merged_ground_truth, make_perfect_predictions()
     )
     assert recall_by_subcategory["jetski"] == {"n_true": 0, "n_detected": 0, "recall": None}
+
+
+# --- Recall por tamaño y precisión (DET-05, línea base con SAHI) ---
+
+
+def make_sized_ground_truth():
+    """Una imagen de 300 × 300 con tres boats: small (20 × 20, área 400), medium
+    (40 × 40, área 1.600) y large (100 × 100, área 10.000); y una imagen sin barcos."""
+    ground_truth = {
+        "images": [{"id": 1, "file_name": "d.jpg", "width": 300, "height": 300},
+                   {"id": 2, "file_name": "e.jpg", "width": 300, "height": 300}],
+        "annotations": [
+            {"id": 1, "image_id": 1, "bbox": [0, 0, 20, 20], "area": 400, "category_id": 2},
+            {"id": 2, "image_id": 1, "bbox": [100, 0, 40, 40], "area": 1600, "category_id": 2},
+            {"id": 3, "image_id": 1, "bbox": [0, 150, 100, 100], "area": 10000, "category_id": 2},
+        ],
+        "categories": [{"id": 2, "name": "boat"}],
+    }
+    return merge_vessel_categories(ground_truth)[0]
+
+
+@pytest.mark.parametrize("area_px2, expected_sizes", [
+    (0, ["small"]),
+    (1023.99, ["small"]),
+    (1024, ["small", "medium"]),     # 32²: en la frontera, en los dos (regla de COCOeval)
+    (1024.01, ["medium"]),
+    (9216, ["medium", "large"]),     # 96²
+    (9216.01, ["large"]),
+])
+def test_det05_find_area_sizes_fronteras(area_px2, expected_sizes):
+    """DET-05a: las fronteras 32² y 96², justo en el límite y justo después."""
+    assert find_area_sizes(area_px2) == expected_sizes
+
+
+@pytest.mark.parametrize("area_px2, expected_ap_medium", [(1024, 1.0), (1023, -1.0)])
+def test_det05_la_frontera_coincide_con_cocoeval(area_px2, expected_ap_medium):
+    """DET-05b: COCOeval cuenta un área de exactamente 32² también como medium (su
+    AP_medium deja de ser −1, el valor de «no hay barcos de ese tamaño»). Así se
+    comprueba que find_area_sizes copia la regla de pycocotools y no otra."""
+    ground_truth = {
+        "images": [{"id": 1, "file_name": "f.jpg", "width": 100, "height": 100}],
+        "annotations": [{"id": 1, "image_id": 1, "bbox": [10, 10, 32, 32], "area": area_px2,
+                         "category_id": 2}],
+        "categories": [{"id": 2, "name": "boat"}],
+    }
+    merged_ground_truth, _ = merge_vessel_categories(ground_truth)
+    coco_metrics = evaluate_coco(merged_ground_truth, [make_prediction(1, [10, 10, 32, 32], 0.9)])
+    assert coco_metrics["AP_medium"] == pytest.approx(expected_ap_medium)
+    assert ("medium" in find_area_sizes(area_px2)) == (expected_ap_medium > 0)
+
+
+def test_det05_recall_por_tamano():
+    """DET-05c: se detectan el small y el large, no el medium → recall 1, 0 y 1."""
+    predictions = [make_prediction(1, [0, 0, 20, 20], 0.9),
+                   make_prediction(1, [0, 150, 100, 100], 0.8)]
+    assert compute_recall_by_size(make_sized_ground_truth(), predictions) == {
+        "small": {"n_true": 1, "n_detected": 1, "recall": 1.0},
+        "medium": {"n_true": 1, "n_detected": 0, "recall": 0.0},
+        "large": {"n_true": 1, "n_detected": 1, "recall": 1.0},
+    }
+
+
+@pytest.mark.parametrize("score, min_confidence, expected_detected", [
+    (0.2, 0.001, 1),
+    (0.2, 0.25, 0),
+    (0.25, 0.25, 1),       # la del umbral entra
+    (0.2499, 0.25, 0),     # justo por debajo, no
+])
+def test_det05_recall_por_tamano_con_umbral_de_confianza(score, min_confidence, expected_detected):
+    """DET-05d: solo cuentan las predicciones con confianza ≥ min_confidence."""
+    recall_by_size = compute_recall_by_size(
+        make_sized_ground_truth(), [make_prediction(1, [100, 0, 40, 40], score)], min_confidence)
+    assert recall_by_size["medium"]["n_detected"] == expected_detected
+
+
+def test_det05_recall_por_tamano_none_sin_barcos_de_ese_tamano():
+    """DET-05e: sin barcos small, su recall es None (no 0)."""
+    ground_truth = make_sized_ground_truth()
+    ground_truth["annotations"] = [annotation for annotation in ground_truth["annotations"]
+                                   if annotation["area"] != 400]
+    assert compute_recall_by_size(ground_truth, [])["small"] == {"n_true": 0, "n_detected": 0,
+                                                                 "recall": None}
+
+
+def test_det05_recall_caja_en_la_frontera_cuenta_en_los_dos_tamanos():
+    """DET-05f: un barco de área 32² detectado suma en small y en medium."""
+    ground_truth = make_sized_ground_truth()
+    ground_truth["annotations"][0]["area"] = 1024
+    recall_by_size = compute_recall_by_size(ground_truth, [make_prediction(1, [0, 0, 20, 20], 0.9)])
+    assert recall_by_size["small"] == {"n_true": 1, "n_detected": 1, "recall": 1.0}
+    assert recall_by_size["medium"] == {"n_true": 2, "n_detected": 1, "recall": 0.5}
+
+
+def test_det05_scale_areas_to_network_input():
+    """DET-05g: con imgsz 1280, una foto de 3840 × 2160 se reduce 3 veces (área / 9) y
+    una vertical de 2160 × 3840 también (cuenta el lado largo, el alto). Las cajas y
+    la verdad original no cambian."""
+    ground_truth = {
+        "images": [{"id": 1, "file_name": "g.jpg", "width": 3840, "height": 2160},
+                   {"id": 2, "file_name": "h.jpg", "width": 2160, "height": 3840}],
+        "annotations": [
+            {"id": 1, "image_id": 1, "bbox": [0, 0, 96, 96], "area": 9216, "category_id": 1},
+            {"id": 2, "image_id": 2, "bbox": [0, 0, 96, 96], "area": 9216, "category_id": 1},
+        ],
+        "categories": [{"id": 1, "name": "embarcacion"}],
+    }
+    original_ground_truth = copy.deepcopy(ground_truth)
+    scaled_ground_truth = scale_areas_to_network_input(ground_truth, imgsz=1280)
+    assert [annotation["area"] for annotation in scaled_ground_truth["annotations"]] == [
+        pytest.approx(1024), pytest.approx(1024)]
+    assert [annotation["bbox"] for annotation in scaled_ground_truth["annotations"]] == [
+        [0, 0, 96, 96], [0, 0, 96, 96]]
+    assert ground_truth == original_ground_truth
+
+
+def test_det05_compute_precision():
+    """DET-05h: con umbral 0,25 pasan tres: la exacta (acierto), una segunda caja sobre
+    el mismo barco (uno a uno, falso positivo) y una en la imagen sin barcos (falso
+    positivo); la de 0,1 no pasa → 1 de 3."""
+    predictions = [make_prediction(1, [0, 0, 20, 20], 0.9),
+                   make_prediction(1, [1, 0, 20, 20], 0.8),
+                   make_prediction(2, [0, 0, 20, 20], 0.7),
+                   make_prediction(1, [100, 0, 40, 40], 0.1)]
+    assert compute_precision(make_sized_ground_truth(), predictions, min_confidence=0.25) == {
+        "n_kept": 3, "n_matched": 1, "precision": pytest.approx(1 / 3)}
+
+
+def test_det05_compute_precision_none_si_ninguna_pasa_el_umbral():
+    """DET-05i: si ninguna predicción pasa el umbral, la precisión es None (no 0)."""
+    assert compute_precision(make_sized_ground_truth(), [make_prediction(1, [0, 0, 20, 20], 0.1)],
+                             min_confidence=0.25) == {"n_kept": 0, "n_matched": 0,
+                                                      "precision": None}
+
+
+def test_det05_select_ground_truth_images():
+    """DET-05j: con la imagen 2 (sin barcos) queda solo ella y ninguna anotación; con
+    la 1, sus tres barcos. La verdad recibida no cambia."""
+    ground_truth = make_sized_ground_truth()
+    original_ground_truth = copy.deepcopy(ground_truth)
+    only_empty_image = select_ground_truth_images(ground_truth, [2])
+    assert [image["id"] for image in only_empty_image["images"]] == [2]
+    assert only_empty_image["annotations"] == []
+    only_first_image = select_ground_truth_images(ground_truth, {1})
+    assert [annotation["id"] for annotation in only_first_image["annotations"]] == [1, 2, 3]
+    assert only_first_image["categories"] == ground_truth["categories"]
+    assert ground_truth == original_ground_truth
+
+
+def test_det05_select_ground_truth_images_rechaza_ids_desconocidos():
+    """DET-05k: un id que no está en la verdad da ValueError."""
+    with pytest.raises(ValueError, match="99"):
+        select_ground_truth_images(make_sized_ground_truth(), [1, 99])
 
 
 # --- Cajas de YOLO como Detection (I-13) -----------------------------------------------

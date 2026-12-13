@@ -20,6 +20,13 @@ Se usa para la línea base del detector sobre la validación de SeaDronesSee:
    ``jetski`` se detecta, con la regla de ``SUBCATEGORY_RECALL_RULE``.
    Una AP solo de ``jetski`` no tendría sentido (cada barco bien detectado
    contaría como falso positivo), por eso por subcategoría se da solo recall.
+5. ``compute_recall_by_size`` y ``compute_precision``: recall por tamaño de
+   barco (small/medium/large de COCO) y precisión, a IoU ≥ 0,5 y con un umbral
+   de confianza, con el mismo emparejamiento. COCOeval da ``AR_small``…, pero
+   promediado entre IoU 0,5 y 0,95 y con 100 predicciones por imagen como
+   máximo; aquí se quiere el recall a IoU 0,5, como en el recall por
+   subcategoría. ``scale_areas_to_network_input`` permite repetirlo con el
+   tamaño que ve la red en lugar del de la imagen original.
 
 Formato de COCO: las cajas son ``[x, y, ancho, alto]`` en píxeles de la
 imagen original, con ``(x, y)`` la esquina superior izquierda.
@@ -84,6 +91,29 @@ SUBCATEGORY_RECALL_RULE = (
     "el límite de 100 por imagen de COCOeval), es decir, el recall máximo con "
     "el umbral de confianza de la inferencia. Recall de una subcategoría = "
     "cajas verdaderas emparejadas / cajas verdaderas de esa subcategoría."
+)
+
+# Rangos de área de cada tamaño, en píxeles cuadrados: los de COCOeval
+# (pycocotools, Params.setDetParams): small hasta 32 × 32, medium de 32 × 32 a
+# 96 × 96 y large desde 96 × 96 (el final, 100.000², es el «sin límite» de COCO).
+# Los dos extremos cuentan, como en COCOeval, que ignora una caja solo si su
+# área es menor que el inicio o mayor que el final: un área de exactamente 32²
+# es a la vez small y medium. Se copia esa regla para que el recall por tamaño
+# use los mismos grupos que AP_small, AP_medium y AP_large.
+COCO_AREA_RANGE_PX2_BY_SIZE = {
+    "small": (0.0, 32.0**2),
+    "medium": (32.0**2, 96.0**2),
+    "large": (96.0**2, 1e5**2),
+}
+
+# Texto que se copia en metricas.json para el recall por tamaño.
+SIZE_RECALL_RULE = (
+    "Mismo emparejamiento que el recall por subcategoría, solo con las predicciones "
+    "de confianza >= min_confidence. Tamaño de cada caja verdadera según su área "
+    "(campo area) con los rangos de COCOeval: small [0, 32²], medium [32², 96²], "
+    "large [96², 1e5²], con los dos extremos incluidos (un área justo en la frontera "
+    "cuenta en los dos tamaños). Recall de un tamaño = cajas verdaderas emparejadas / "
+    "cajas verdaderas de ese tamaño."
 )
 
 
@@ -367,4 +397,116 @@ def compute_recall_by_subcategory(
             ),
         }
         for category_id, subcategory_name in subcategory_names.items()
+    }
+
+
+def select_ground_truth_images(merged_ground_truth, image_ids):
+    """Copia de la verdad con solo las imágenes de ``image_ids`` y sus anotaciones.
+
+    Sirve para evaluar un subconjunto (la prueba con pocas imágenes, o las
+    imágenes que entran o no en el experimento híbrido): COCOeval evalúa todas
+    las imágenes de la verdad que recibe. Lanza ``ValueError`` si algún id no
+    está en la verdad (así un id mal escrito no se pierde en silencio).
+    """
+    wanted_ids = set(image_ids)
+    known_ids = {image["id"] for image in merged_ground_truth["images"]}
+    unknown_ids = wanted_ids - known_ids
+    if unknown_ids:
+        raise ValueError(f"Imágenes que no están en la verdad: {sorted(unknown_ids)}")
+    selected_ground_truth = copy.deepcopy(merged_ground_truth)
+    selected_ground_truth["images"] = [image for image in selected_ground_truth["images"]
+                                       if image["id"] in wanted_ids]
+    selected_ground_truth["annotations"] = [annotation for annotation
+                                            in selected_ground_truth["annotations"]
+                                            if annotation["image_id"] in wanted_ids]
+    return selected_ground_truth
+
+
+def find_area_sizes(area_px2):
+    """Tamaños de COCO (``small``, ``medium``, ``large``) a los que pertenece un área.
+
+    Con la regla de ``COCO_AREA_RANGE_PX2_BY_SIZE``: un área justo en una
+    frontera (32² o 96²) pertenece a los dos tamaños. Devuelve una lista en el
+    orden small, medium, large.
+    """
+    return [size for size, (range_start_px2, range_end_px2) in COCO_AREA_RANGE_PX2_BY_SIZE.items()
+            if range_start_px2 <= area_px2 <= range_end_px2]
+
+
+def scale_areas_to_network_input(merged_ground_truth, imgsz):
+    """Copia de la verdad con el área de cada caja medida como la ve la red.
+
+    Ultralytics reduce (o amplía) cada imagen hasta que su lado largo mide
+    ``imgsz`` píxeles; el área de una caja se multiplica por el cuadrado de esa
+    escala, ``(imgsz / lado largo)²``. Solo cambia el campo ``area`` (el que
+    decide el tamaño); las cajas se quedan igual, así que el emparejamiento
+    con las predicciones no cambia.
+    """
+    long_side_px_by_image_id = {image["id"]: max(image["width"], image["height"])
+                                for image in merged_ground_truth["images"]}
+    scaled_ground_truth = copy.deepcopy(merged_ground_truth)
+    for annotation in scaled_ground_truth["annotations"]:
+        scale = imgsz / long_side_px_by_image_id[annotation["image_id"]]
+        annotation["area"] = annotation["area"] * scale**2
+    return scaled_ground_truth
+
+
+def select_confident_predictions(predictions, min_confidence):
+    """Predicciones con confianza ≥ ``min_confidence`` (la del umbral entra)."""
+    return [prediction for prediction in predictions if prediction["score"] >= min_confidence]
+
+
+def compute_recall_by_size(merged_ground_truth, predictions, min_confidence=0.0):
+    """Recall por tamaño de COCO a IoU ≥ 0,5, con las predicciones de confianza ≥ el umbral.
+
+    Mismo emparejamiento que el recall por subcategoría (``match_one_to_one``).
+    El tamaño sale del campo ``area`` de cada caja verdadera, con la regla de
+    ``find_area_sizes`` (una caja justo en la frontera cuenta en los dos tamaños).
+
+    Devuelve ``{tamaño: {"n_true", "n_detected", "recall"}}``; ``recall`` es
+    ``None`` si no hay cajas verdaderas de ese tamaño.
+    """
+    true_boxes_by_image = group_by_image(merged_ground_truth["annotations"])
+    predictions_by_image = group_by_image(select_confident_predictions(predictions,
+                                                                       min_confidence))
+    true_count_by_size = {size: 0 for size in COCO_AREA_RANGE_PX2_BY_SIZE}
+    detected_count_by_size = {size: 0 for size in COCO_AREA_RANGE_PX2_BY_SIZE}
+    for image_id, true_boxes in true_boxes_by_image.items():
+        is_matched = match_one_to_one(predictions_by_image.get(image_id, []), true_boxes)
+        for annotation, was_detected in zip(true_boxes, is_matched):
+            for size in find_area_sizes(annotation["area"]):
+                true_count_by_size[size] += 1
+                detected_count_by_size[size] += int(was_detected)
+    return {
+        size: {
+            "n_true": true_count_by_size[size],
+            "n_detected": detected_count_by_size[size],
+            "recall": (detected_count_by_size[size] / true_count_by_size[size]
+                       if true_count_by_size[size] else None),
+        }
+        for size in COCO_AREA_RANGE_PX2_BY_SIZE
+    }
+
+
+def compute_precision(merged_ground_truth, predictions, min_confidence):
+    """Precisión a IoU ≥ 0,5 de las predicciones con confianza ≥ ``min_confidence``.
+
+    Precisión = predicciones emparejadas con un barco / predicciones que pasan
+    el umbral, con el emparejamiento uno a uno de ``match_predictions_to_true_boxes``:
+    una segunda caja sobre el mismo barco cuenta como falso positivo. Las
+    predicciones de imágenes sin barcos cuentan todas como falsos positivos.
+
+    Devuelve ``{"n_kept", "n_matched", "precision"}``; ``precision`` es ``None``
+    si ninguna predicción pasa el umbral.
+    """
+    true_boxes_by_image = group_by_image(merged_ground_truth["annotations"])
+    kept_predictions = select_confident_predictions(predictions, min_confidence)
+    n_matched = 0
+    for image_id, image_predictions in group_by_image(kept_predictions).items():
+        n_matched += len(match_predictions_to_true_boxes(image_predictions,
+                                                         true_boxes_by_image.get(image_id, [])))
+    return {
+        "n_kept": len(kept_predictions),
+        "n_matched": n_matched,
+        "precision": n_matched / len(kept_predictions) if kept_predictions else None,
     }
