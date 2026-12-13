@@ -15,7 +15,12 @@ Todo lo demás es igual que en ``linea_base_yolo.py`` (mismos pesos, clase
 donde se importan esos valores para que no puedan diferir. Los parámetros de
 SAHI son sus valores por defecto, no ajustados con nuestras imágenes.
 
-Salidas (en ``runs/linea_base_sahi/``, carpeta no versionada):
+Dos variantes (``SAHI_VARIANT_BY_NAME``), que solo difieren en cómo se juntan las
+cajas de los trozos: ``nms`` (principal, como la línea base) y ``greedynmm``
+(sensibilidad: funde las cajas que se solapan, con confianza mínima 0,25).
+
+Salidas (en ``runs/linea_base_sahi/`` o ``runs/linea_base_sahi_greedynmm/``,
+carpetas no versionadas):
 
 - ``predicciones.json``: mismo formato que la línea base (resultados de COCO).
 - ``metricas.json``: configuración, versiones, tiempos (también por tamaño de
@@ -25,6 +30,7 @@ Salidas (en ``runs/linea_base_sahi/``, carpeta no versionada):
 
 Uso (desde la raíz del repo):
     uv run --no-sync python scripts/linea_base_sahi.py
+    uv run --no-sync python scripts/linea_base_sahi.py --variant greedynmm
     uv run --no-sync python scripts/linea_base_sahi.py --pilot --output-dir <carpeta>
 """
 
@@ -79,19 +85,44 @@ SLICE_IMGSZ = 640
 # Pasar también la imagen entera: valor por defecto de SAHI. Hace falta para los
 # barcos grandes: el mayor de la validación mide 947 × 1202 px y no cabe en un trozo.
 PERFORM_FULL_IMAGE_PASS = True
-# Cómo se juntan las cajas de los trozos y de la imagen entera: NMS (si dos cajas
-# se solapan, se queda la de más confianza) medida con IoU. SAHI usa por defecto
-# GREEDYNMM con IOS (fundir cajas), pero el propio SAHI cambia a NMS con IoU si la
-# confianza mínima es menor que 0,1 (LOW_MODEL_CONFIDENCE en sahi/predict.py),
-# que es nuestro caso (0,001). Se escribe aquí para que quede guardado.
-POSTPROCESS_TYPE = "NMS"
-POSTPROCESS_MATCH_METRIC = "IOU"
-# Solape a partir del cual se descarta la caja de menos confianza: el mismo que la
-# NMS de la línea base. Detalle: SAHI descarta con IoU ≥ 0,5 y Ultralytics con
-# IoU > 0,5; solo difieren si el IoU es exactamente 0,5.
+# Solape a partir del cual se juntan dos cajas de los trozos y de la imagen entera:
+# el mismo que la NMS de la línea base, y también el valor por defecto de SAHI.
+# Detalle: SAHI junta con solape ≥ 0,5 y Ultralytics descarta con IoU > 0,5;
+# solo difieren si el solape es exactamente 0,5.
 POSTPROCESS_MATCH_THRESHOLD = NMS_IOU_THRESHOLD
 # Juntar las cajas por clase (valor por defecto de SAHI). Con una sola clase da igual.
 POSTPROCESS_CLASS_AGNOSTIC = False
+
+
+@dataclass(frozen=True)
+class SahiVariant:
+    """Una forma de juntar las cajas de los trozos y de la imagen entera."""
+
+    confidence_threshold: float  # confianza mínima de cada caja (también en cada trozo)
+    postprocess_type: str  # "NMS": se queda la de más confianza; "GREEDYNMM": se funden
+    postprocess_match_metric: str  # "IOU": solape / unión; "IOS": solape / caja menor
+    output_dir: Path  # carpeta de salida por defecto
+
+
+# Las dos variantes (decisión del autor, 14/12). Solo cambian la confianza mínima y la
+# forma de juntar las cajas; todo lo demás es igual.
+SAHI_VARIANT_BY_NAME = {
+    # Principal: NMS medida con IoU, como la línea base. SAHI usa por defecto
+    # GREEDYNMM con IOS, pero el propio SAHI cambia a NMS con IoU si la confianza
+    # mínima es menor que 0,1 (LOW_MODEL_CONFIDENCE en sahi/predict.py), que es el
+    # caso con 0,001 (la confianza de la línea base, necesaria para la AP).
+    "nms": SahiVariant(confidence_threshold=CONFIDENCE_THRESHOLD, postprocess_type="NMS",
+                       postprocess_match_metric="IOU", output_dir=OUTPUT_DIR),
+    # Sensibilidad: los valores por defecto de SAHI para juntar cajas (GREEDYNMM con
+    # IOS): el trozo de un barco cortado por el borde de un trozo cae casi entero
+    # dentro de la caja del barco (IOS alto) y se funde con ella. Con la confianza
+    # del experimento 2 (0,25, el valor por defecto de Ultralytics para predecir),
+    # porque fundir cajas de confianza casi nula agrandaría las cajas buenas.
+    "greedynmm": SahiVariant(confidence_threshold=0.25, postprocess_type="GREEDYNMM",
+                             postprocess_match_metric="IOS",
+                             output_dir=Path("runs/linea_base_sahi_greedynmm")),
+}
+MAIN_SAHI_VARIANT = "nms"
 
 # Prueba corta antes de la ejecución completa: 5 imágenes de cada uno de los 4
 # tamaños de imagen más frecuentes de la validación (20 imágenes; decisión nuestra,
@@ -109,13 +140,13 @@ class SlicedInferenceResult:
     n_capped_images: int  # imágenes con más de max_detections cajas, recortadas
 
 
-def build_slicing_arguments() -> dict:
+def build_slicing_arguments(variant: SahiVariant) -> dict:
     """Argumentos de ``sahi.predict.get_sliced_prediction`` (todos explícitos).
 
     Se escriben todos, también los que coinciden con el valor por defecto, para
     que un cambio de los valores por defecto en otra versión de SAHI no cambie
     el resultado sin avisar. ``force_postprocess_type`` evita el cambio
-    automático de SAHI: el tipo de unión es siempre el de aquí.
+    automático de SAHI: la forma de juntar las cajas es siempre la de ``variant``.
     """
     return {
         "slice_height": SLICE_SIZE_PX,
@@ -123,8 +154,8 @@ def build_slicing_arguments() -> dict:
         "overlap_height_ratio": SLICE_OVERLAP_RATIO,
         "overlap_width_ratio": SLICE_OVERLAP_RATIO,
         "perform_standard_pred": PERFORM_FULL_IMAGE_PASS,
-        "postprocess_type": POSTPROCESS_TYPE,
-        "postprocess_match_metric": POSTPROCESS_MATCH_METRIC,
+        "postprocess_type": variant.postprocess_type,
+        "postprocess_match_metric": variant.postprocess_match_metric,
         "postprocess_match_threshold": POSTPROCESS_MATCH_THRESHOLD,
         "postprocess_class_agnostic": POSTPROCESS_CLASS_AGNOSTIC,
         "force_postprocess_type": True,
@@ -147,13 +178,14 @@ def configure_ultralytics_overrides(yolo_model, class_index: int, nms_iou_thresh
     yolo_model.overrides["max_det"] = max_detections
 
 
-def load_sahi_model(model_path: Path, device: str):
+def load_sahi_model(model_path: Path, device: str, confidence_threshold: float):
     """Carga YOLO26n desde ``model_path`` y lo envuelve en el modelo de SAHI.
 
     Primero comprueba que el fichero existe (``require_model_file``): si no,
     se detiene antes de importar nada, y Ultralytics no puede descargar pesos.
     El modelo se carga con ``YOLO(ruta)``, igual que en la línea base, y se
-    pasa ya cargado a SAHI. Devuelve ``(sahi_model, class_index)``.
+    pasa ya cargado a SAHI, con la confianza mínima de la variante.
+    Devuelve ``(sahi_model, class_index)``.
     """
     require_model_file(model_path)
     # Se importan aquí (y no arriba) para que los tests puedan importar el script
@@ -166,7 +198,7 @@ def load_sahi_model(model_path: Path, device: str):
     configure_ultralytics_overrides(yolo_model, class_index, NMS_IOU_THRESHOLD,
                                     MAX_DETECTIONS_PER_IMAGE)
     sahi_model = UltralyticsDetectionModel(model=yolo_model,
-                                           confidence_threshold=CONFIDENCE_THRESHOLD,
+                                           confidence_threshold=confidence_threshold,
                                            device=device, image_size=SLICE_IMGSZ)
     return sahi_model, class_index
 
@@ -280,8 +312,14 @@ def main():
     argument_parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     argument_parser.add_argument("--pilot", action="store_true",
                                  help="solo las 20 imágenes de la prueba corta")
-    argument_parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    argument_parser.add_argument("--variant", choices=tuple(SAHI_VARIANT_BY_NAME),
+                                 default=MAIN_SAHI_VARIANT,
+                                 help="forma de juntar las cajas (por defecto, nms)")
+    argument_parser.add_argument("--output-dir", type=Path, default=None,
+                                 help="por defecto, la carpeta de la variante")
     arguments = argument_parser.parse_args()
+    variant = SAHI_VARIANT_BY_NAME[arguments.variant]
+    output_dir = arguments.output_dir or variant.output_dir
 
     original_ground_truth = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
     ground_truth, n_computed_areas = merge_vessel_categories(original_ground_truth)
@@ -291,11 +329,11 @@ def main():
         ground_truth = select_ground_truth_images(ground_truth,
                                                   [image["id"] for image in images])
 
-    sahi_model, class_index = load_sahi_model(MODEL_PATH, DEVICE)
+    sahi_model, class_index = load_sahi_model(MODEL_PATH, DEVICE, variant.confidence_threshold)
     from sahi.predict import get_sliced_prediction
     from sahi.utils.cv import read_image_size
 
-    slicing_arguments = build_slicing_arguments()
+    slicing_arguments = build_slicing_arguments(variant)
 
     def predict_image(image_path):
         """Predicción por trozos de una imagen (cajas, confianzas y tamaño leído)."""
@@ -307,9 +345,9 @@ def main():
         # la lectura de SAHI (exif_fix=True en los dos).
         return boxes_xyxy, confidences, read_image_size(str(image_path))
 
-    print(f"SAHI: {len(images)} imágenes, trozos de {SLICE_SIZE_PX} px, solape "
-          f"{SLICE_OVERLAP_RATIO}, imgsz={SLICE_IMGSZ}, conf={CONFIDENCE_THRESHOLD}, "
-          f"device={DEVICE}")
+    print(f"SAHI ({arguments.variant}): {len(images)} imágenes, trozos de {SLICE_SIZE_PX} px, "
+          f"solape {SLICE_OVERLAP_RATIO}, imgsz={SLICE_IMGSZ}, "
+          f"conf={variant.confidence_threshold}, device={DEVICE}")
     start_time_s = time.perf_counter()
     inference_result = run_sliced_inference(predict_image, images, IMAGES_DIR,
                                             MAX_DETECTIONS_PER_IMAGE)
@@ -329,9 +367,8 @@ def main():
     recall_by_subcategory = compute_recall_by_subcategory(ground_truth, predictions)
     recall_by_size = compute_recall_by_size(ground_truth, predictions)
 
-    arguments.output_dir.mkdir(parents=True, exist_ok=True)
-    (arguments.output_dir / "predicciones.json").write_text(json.dumps(predictions),
-                                                            encoding="utf-8")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "predicciones.json").write_text(json.dumps(predictions), encoding="utf-8")
     metrics_report = {
         "configuration": {
             "model": str(MODEL_PATH),
@@ -339,8 +376,9 @@ def main():
             "model_class_index": class_index,
             "slicing": {argument_name: value for argument_name, value in slicing_arguments.items()
                         if argument_name != "verbose"},
+            "variant": arguments.variant,
             "imgsz": SLICE_IMGSZ,
-            "conf": CONFIDENCE_THRESHOLD,
+            "conf": variant.confidence_threshold,
             "iou": NMS_IOU_THRESHOLD,
             "max_det": MAX_DETECTIONS_PER_IMAGE,
             "device": DEVICE,
@@ -372,18 +410,18 @@ def main():
         "coco_metrics": coco_metrics,
         "recall_by_subcategory": {
             "rule": SUBCATEGORY_RECALL_RULE,
-            "min_confidence": CONFIDENCE_THRESHOLD,
+            "min_confidence": variant.confidence_threshold,
             "results": recall_by_subcategory,
         },
         "recall_by_size": {
             "rule": SIZE_RECALL_RULE,
-            "min_confidence": CONFIDENCE_THRESHOLD,
+            "min_confidence": variant.confidence_threshold,
             "results": recall_by_size,
         },
     }
-    (arguments.output_dir / "metricas.json").write_text(
+    (output_dir / "metricas.json").write_text(
         json.dumps(metrics_report, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"Guardado en {arguments.output_dir}/")
+    print(f"Guardado en {output_dir}/")
 
 
 if __name__ == "__main__":

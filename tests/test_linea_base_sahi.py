@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 # scripts/ está en las rutas de búsqueda gracias a tests/conftest.py.
+import experimento2_hibrido
 import linea_base_sahi
 import linea_base_yolo
 
@@ -47,17 +48,35 @@ class FakePredictImage:
 # --- Configuración (SAH-01, SAH-02) ---
 
 
-def test_sah01_argumentos_de_sahi_explicitos():
-    """SAH-01: trozos de 512 px con solape 0,2, imagen entera, NMS con IoU 0,5 por clase,
-    sin el cambio automático de SAHI. Si cambiara un valor por defecto de SAHI, no nos afecta."""
-    assert linea_base_sahi.build_slicing_arguments() == {
+@pytest.mark.parametrize("variant_name, postprocess_type, match_metric", [
+    ("nms", "NMS", "IOU"),
+    ("greedynmm", "GREEDYNMM", "IOS"),
+])
+def test_sah01_argumentos_de_sahi_explicitos(variant_name, postprocess_type, match_metric):
+    """SAH-01: trozos de 512 px con solape 0,2, imagen entera, unión con solape 0,5 por
+    clase, sin el cambio automático de SAHI; las dos variantes solo difieren en cómo se
+    juntan las cajas. Si cambiara un valor por defecto de SAHI, no nos afecta."""
+    variant = linea_base_sahi.SAHI_VARIANT_BY_NAME[variant_name]
+    assert linea_base_sahi.build_slicing_arguments(variant) == {
         "slice_height": 512, "slice_width": 512,
         "overlap_height_ratio": 0.2, "overlap_width_ratio": 0.2,
         "perform_standard_pred": True,
-        "postprocess_type": "NMS", "postprocess_match_metric": "IOU",
+        "postprocess_type": postprocess_type, "postprocess_match_metric": match_metric,
         "postprocess_match_threshold": 0.5, "postprocess_class_agnostic": False,
         "force_postprocess_type": True, "verbose": 0,
     }
+
+
+def test_sah01_variantes():
+    """SAH-01c: la principal es nms, con la confianza de la línea base (0,001); la de
+    GREEDYNMM usa la confianza del experimento 2 (0,25). Cada una escribe en su carpeta."""
+    nms_variant = linea_base_sahi.SAHI_VARIANT_BY_NAME["nms"]
+    greedynmm_variant = linea_base_sahi.SAHI_VARIANT_BY_NAME["greedynmm"]
+    assert linea_base_sahi.MAIN_SAHI_VARIANT == "nms"
+    assert nms_variant.confidence_threshold == linea_base_yolo.CONFIDENCE_THRESHOLD
+    assert greedynmm_variant.confidence_threshold == experimento2_hibrido.MIN_CONFIDENCE
+    assert nms_variant.output_dir == Path("runs/linea_base_sahi")
+    assert greedynmm_variant.output_dir == Path("runs/linea_base_sahi_greedynmm")
 
 
 def test_sah01_mismos_valores_que_la_linea_base():
@@ -89,7 +108,7 @@ def test_sah03_sin_pesos_se_detiene_antes_de_cargar_nada(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "ultralytics", None)
     monkeypatch.setitem(sys.modules, "sahi.models.ultralytics", None)
     with pytest.raises(FileNotFoundError, match="no lo descarga solo"):
-        linea_base_sahi.load_sahi_model(tmp_path / "no_existe.pt", "cpu")
+        linea_base_sahi.load_sahi_model(tmp_path / "no_existe.pt", "cpu", 0.001)
 
 
 # --- Predicciones de SAHI (SAH-04, SAH-05) ---
