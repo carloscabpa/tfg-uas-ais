@@ -1,11 +1,13 @@
 # TFG – Sistema de vigilancia portuaria mediante UAS y AIS
 # Grado en Ingeniería Informática – Universidad Internacional de La Rioja (UNIR)
 # Autor: Carlos · Licencia: AGPL-3.0
-"""Tests de la incertidumbre por Monte Carlo (D21): casos U-01 a U-15.
+"""Tests de la incertidumbre por Monte Carlo (D21): casos U-01 a U-20.
 
 U-01 a U-10 parten de las ideas del autor; Claude les dio valores esperados y
 el autor los validó el 12/12. U-11 a U-15 los propuso Claude y el autor los
-validó también el 12/12.
+validó también el 12/12. U-16 a U-20 (covarianza completa de la nube, que la
+validación A7 necesita para la distancia de Mahalanobis) los propuso Claude y
+el autor aprobó el diseño el 13/12 (casos UNC-C1 a UNC-C6 de la propuesta).
 
 Datos comunes, salvo que el caso diga otra cosa: imagen de 3840 × 2160 px con
 65° de campo de visión horizontal, ángulo mínimo 5°, semilla fija. Cada caso
@@ -26,6 +28,7 @@ from tfg_uas_ais.georef.projection import CameraConfig, GeorefConfig, project_pi
 from tfg_uas_ais.georef.uncertainty import (
     GeorefErrorConfig,
     GeorefEstimate,
+    compute_cloud_covariance,
     decide_reliable,
     estimate_georef_uncertainty,
     project_perturbed_samples,
@@ -290,6 +293,14 @@ def test_u13_summarize_sample_cloud_sin_nube_da_nan(n_points):
     assert math.isnan(major_sigma_m) and math.isnan(minor_sigma_m)
 
 
+# Covarianza válida para los casos de GeorefEstimate que no prueban la covarianza
+# (varianza este 1 m², norte 1 m², sin correlación), y la que corresponde a «sin nube».
+VALID_COVARIANCE_FIELDS = dict(east_variance_m2=1.0, north_variance_m2=1.0,
+                               east_north_covariance_m2=0.0)
+NAN_COVARIANCE_FIELDS = dict(east_variance_m2=math.nan, north_variance_m2=math.nan,
+                             east_north_covariance_m2=math.nan)
+
+
 @pytest.mark.parametrize(
     "fields",
     [dict(sigma_m=1.0, minor_sigma_m=2.0, rejected_fraction=0.0, is_reliable=True),
@@ -300,15 +311,17 @@ def test_u13_summarize_sample_cloud_sin_nube_da_nan(n_points):
 def test_u14_georef_estimate_rechaza_valores_no_validos(fields):
     """U-14: σ menor > σ mayor, σ negativa, σ NaN en una detección fiable y
     fracción fuera de [0, 1] lanzan ValueError."""
+    covariance_fields = (NAN_COVARIANCE_FIELDS if math.isnan(fields["sigma_m"])
+                         else VALID_COVARIANCE_FIELDS)
     with pytest.raises(ValueError):
-        GeorefEstimate(x_m=0.0, y_m=0.0, **fields)
+        GeorefEstimate(x_m=0.0, y_m=0.0, **fields, **covariance_fields)
 
 
 def test_u14_georef_estimate_admite_sigma_nan_si_no_es_fiable():
     """U-14: sin nube (todas las muestras rechazadas) las σ son NaN, y eso
     solo se admite en una detección no fiable, que no entra en la correlación."""
     estimate = GeorefEstimate(x_m=0.0, y_m=0.0, sigma_m=math.nan, minor_sigma_m=math.nan,
-                              rejected_fraction=1.0, is_reliable=False)
+                              **NAN_COVARIANCE_FIELDS, rejected_fraction=1.0, is_reliable=False)
     assert not estimate.is_reliable
 
 
@@ -331,3 +344,109 @@ def test_u15_decide_reliable_rechaza_recuentos_imposibles(n_rejected, n_samples)
     """U-15: recuentos imposibles lanzan ValueError."""
     with pytest.raises(ValueError):
         decide_reliable(n_rejected, n_samples, 0.05)
+
+
+# --- U-16 a U-20: covarianza completa de la nube (para Mahalanobis en la A7) -----------
+
+
+@pytest.mark.parametrize(
+    "points, expected_covariance",
+    [
+        # UNC-C1: (±1, 0) y (0, ±2), dividiendo entre N − 1 = 3: este (1 + 1) / 3,
+        # norte (4 + 4) / 3 y covarianza 0 (cada punto tiene una coordenada a 0).
+        ([[1.0, 0.0], [-1.0, 0.0], [0.0, 2.0], [0.0, -2.0]], (2 / 3, 8 / 3, 0.0)),
+        # UNC-C2: puntos sobre la diagonal (este = norte), dividiendo entre N − 1 = 2:
+        # varianza (1 + 0 + 1) / 2 = 1 en cada eje y covarianza igual a la varianza.
+        ([[-1.0, -1.0], [0.0, 0.0], [1.0, 1.0]], (1.0, 1.0, 1.0)),
+        # Diagonal descendente (norte = −este): la covarianza cambia de signo.
+        ([[-1.0, 1.0], [0.0, 0.0], [1.0, -1.0]], (1.0, 1.0, -1.0)),
+    ],
+)
+def test_u16_compute_cloud_covariance_con_nubes_conocidas(points, expected_covariance):
+    """U-16: varianza este, varianza norte y covarianza de nubes calculadas a mano."""
+    covariance = compute_cloud_covariance(np.array(points))
+    assert covariance == pytest.approx(expected_covariance, abs=EXACT_TOLERANCE_M)
+
+
+@pytest.mark.parametrize("n_points", [0, 1])
+def test_u17_compute_cloud_covariance_sin_nube_da_nan(n_points):
+    """U-17 (UNC-C3): con menos de 2 puntos no hay covarianza: tres NaN."""
+    covariance = compute_cloud_covariance(np.zeros((n_points, 2)))
+    assert len(covariance) == 3
+    assert all(math.isnan(value) for value in covariance)
+
+
+@pytest.mark.parametrize(
+    "sigma_m, covariance_fields",
+    [
+        (1.0, dict(VALID_COVARIANCE_FIELDS, east_variance_m2=-1.0)),        # varianza negativa
+        (1.0, dict(VALID_COVARIANCE_FIELDS, north_variance_m2=-1.0)),       # varianza negativa
+        (1.0, dict(VALID_COVARIANCE_FIELDS, north_variance_m2=math.inf)),   # varianza infinita
+        (1.0, dict(VALID_COVARIANCE_FIELDS, east_north_covariance_m2=math.nan)),  # NaN con σ
+        (math.nan, VALID_COVARIANCE_FIELDS),                                # covarianza sin σ
+    ],
+)
+def test_u18_georef_estimate_rechaza_covarianzas_no_validas(sigma_m, covariance_fields):
+    """U-18 (UNC-C4): varianzas negativas o no finitas, covarianza NaN en una nube
+    con σ, y covarianza finita sin σ (sin nube) lanzan ValueError."""
+    with pytest.raises(ValueError):
+        GeorefEstimate(x_m=0.0, y_m=0.0, sigma_m=sigma_m, minor_sigma_m=sigma_m,
+                       **covariance_fields, rejected_fraction=1.0, is_reliable=False)
+
+
+def test_u18_georef_estimate_admite_covarianza_negativa():
+    """U-18: una covarianza negativa es válida (la nube se alarga de noroeste a
+    sureste); solo las varianzas tienen que ser ≥ 0."""
+    estimate = GeorefEstimate(x_m=0.0, y_m=0.0, sigma_m=1.2, minor_sigma_m=0.7,
+                              **dict(VALID_COVARIANCE_FIELDS, east_north_covariance_m2=-0.5),
+                              rejected_fraction=0.0, is_reliable=True)
+    assert estimate.east_north_covariance_m2 == -0.5
+
+
+def test_u19_la_covarianza_es_coherente_con_las_dos_sigma():
+    """U-19 (UNC-C5): las σ son las raíces de los autovalores de la covarianza, así
+    que su suma de cuadrados es la suma de las varianzas (la traza) y su producto
+    de cuadrados es el determinante. Falla si la covarianza no es la de la misma
+    nube o si se guarda con el signo cambiado y la σ se calcula aparte."""
+    estimate = estimate_with_defaults(TYPICAL_PIXEL_PX, error_config=GeorefErrorConfig(),
+                                      **TYPICAL_FLIGHT)
+    trace_m2 = estimate.east_variance_m2 + estimate.north_variance_m2
+    determinant_m4 = (estimate.east_variance_m2 * estimate.north_variance_m2
+                      - estimate.east_north_covariance_m2 ** 2)
+    assert estimate.sigma_m ** 2 + estimate.minor_sigma_m ** 2 == pytest.approx(trace_m2, rel=1e-9)
+    assert (estimate.sigma_m * estimate.minor_sigma_m) ** 2 == pytest.approx(determinant_m4,
+                                                                           rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "heading_deg, expected_sign",
+    [(45.0, 1.0),     # mirando al noreste: este y norte crecen a la vez
+     (135.0, -1.0)],  # mirando al sureste: al crecer el este, el norte baja
+)
+def test_u19_el_signo_de_la_covarianza_sigue_la_direccion_de_la_vista(heading_deg, expected_sign):
+    """U-19: 36 m, pitch 15°, píxel central y solo error de pitch: todas las muestras
+    caen sobre la recta del rumbo, así que |este| = |norte| en cada una y la
+    covarianza es ± la varianza de cada eje (exacto), con el signo de la dirección.
+    El caso anterior no ve el signo (el determinante usa el cuadrado de la
+    covarianza); este sí."""
+    estimate = estimate_with_defaults(
+        CENTER_PIXEL_PX, error_config=make_error_config(pitch_sigma_deg=1.5),
+        camera_height_m=36.0, pitch_below_horizon_deg=15.0, heading_deg=heading_deg,
+        roll_deg=0.0)
+    assert estimate.east_variance_m2 > 0
+    assert estimate.north_variance_m2 == pytest.approx(estimate.east_variance_m2, rel=1e-9)
+    assert estimate.east_north_covariance_m2 == pytest.approx(
+        expected_sign * estimate.east_variance_m2, rel=1e-9)
+
+
+def test_u20_la_covarianza_no_cambia_la_posicion_ni_las_sigma():
+    """U-20 (UNC-C6): añadir la covarianza no cambia el sorteo ni los resultados que
+    ya había. Valores obtenidos con el código anterior al cambio (commit 2823c6c),
+    con los errores por defecto, la detección típica y la semilla de los tests."""
+    estimate = estimate_with_defaults(TYPICAL_PIXEL_PX, error_config=GeorefErrorConfig(),
+                                      **TYPICAL_FLIGHT)
+    assert estimate.x_m == pytest.approx(29.22785744054064, abs=EXACT_TOLERANCE_M)
+    assert estimate.y_m == pytest.approx(26.73675718076133, abs=EXACT_TOLERANCE_M)
+    assert estimate.sigma_m == pytest.approx(4.199508777599413, abs=EXACT_TOLERANCE_M)
+    assert estimate.minor_sigma_m == pytest.approx(2.9513322212781277, abs=EXACT_TOLERANCE_M)
+    assert estimate.rejected_fraction == 0.0

@@ -14,7 +14,8 @@ hacia el UAS, y una fórmula lineal lo trataría como simétrico.
 - La posición informada es la proyección sin perturbar (nominal), no la media
   de la nube: con vistas rasantes la media queda más lejos que el punto visto.
 - La σ resumen es la raíz del autovalor mayor de la covarianza de la nube: la
-  dirección en la que más se alarga (conservadora).
+  dirección en la que más se alarga (conservadora). La covarianza completa
+  también se guarda, para describir la forma de la nube (validación A7).
 - Una muestra se rechaza con la misma regla que ``project_pixel_to_water``
   (rayo a menos del ángulo mínimo bajo el horizonte) y también si su altura
   perturbada es 0 o negativa. Cerca del ángulo mínimo la nube queda recortada
@@ -110,27 +111,49 @@ class GeorefEstimate:
     y_m: float  # m, norte: proyección nominal (sin perturbar)
     sigma_m: float  # m, σ mayor de la nube (raíz del autovalor mayor de la covarianza)
     minor_sigma_m: float  # m, σ menor de la nube (raíz del autovalor menor)
+    # Covarianza completa de la nube (la correlación no la usa: usa sigma_m). Hace
+    # falta para describir la forma y la orientación de la nube, por ejemplo para
+    # la distancia de Mahalanobis de la validación A7.
+    east_variance_m2: float  # m², varianza de la nube en el eje este
+    north_variance_m2: float  # m², varianza de la nube en el eje norte
+    # m², covarianza este-norte: positiva si la nube se alarga de suroeste a
+    # noreste, negativa si se alarga de noroeste a sureste.
+    east_north_covariance_m2: float
     rejected_fraction: float  # fracción de muestras rechazadas, entre 0 y 1
     is_reliable: bool  # False si rejected_fraction supera max_rejected_fraction
 
     def __post_init__(self) -> None:
-        """Comprueba que la posición es finita, que la fracción está entre 0 y 1 y que
-        0 ≤ σ menor ≤ σ mayor. Las σ solo pueden ser NaN si la detección no es fiable
-        (con menos de 2 muestras válidas no hay nube que medir)."""
+        """Comprueba que la posición es finita, que la fracción está entre 0 y 1, que
+        0 ≤ σ menor ≤ σ mayor y que las varianzas son finitas y ≥ 0 (la covarianza,
+        finita y de cualquier signo). Las σ y la covarianza solo pueden ser NaN si la
+        detección no es fiable (con menos de 2 muestras válidas no hay nube que medir),
+        y entonces lo son todas."""
         _require(math.isfinite(self.x_m) and math.isfinite(self.y_m),
                  f"la posición debe ser finita (recibido: x_m={self.x_m}, y_m={self.y_m})")
         _require(math.isfinite(self.rejected_fraction) and 0 <= self.rejected_fraction <= 1,
                  f"rejected_fraction debe estar entre 0 y 1 (recibido: {self.rejected_fraction})")
+        covariance_values = (self.east_variance_m2, self.north_variance_m2,
+                             self.east_north_covariance_m2)
         if math.isnan(self.sigma_m) or math.isnan(self.minor_sigma_m):
-            # Sin nube: las dos σ son NaN y la detección no puede ser fiable.
+            # Sin nube: las dos σ y la covarianza son NaN y la detección no puede ser fiable.
             _require(math.isnan(self.sigma_m) and math.isnan(self.minor_sigma_m),
                      "si una σ es NaN, las dos deben serlo")
+            _require(all(math.isnan(value) for value in covariance_values),
+                     f"sin σ (sin nube) la covarianza también debe ser NaN "
+                     f"(recibido: {covariance_values})")
             _require(not self.is_reliable, "una detección fiable debe tener σ (no NaN)")
         else:
             _require(math.isfinite(self.sigma_m) and math.isfinite(self.minor_sigma_m)
                      and 0 <= self.minor_sigma_m <= self.sigma_m,
                      f"debe cumplirse 0 ≤ σ menor ≤ σ mayor (recibido: σ mayor={self.sigma_m}, "
                      f"σ menor={self.minor_sigma_m})")
+            # Una varianza es una media de cuadrados: nunca negativa.
+            _require(math.isfinite(self.east_variance_m2) and self.east_variance_m2 >= 0
+                     and math.isfinite(self.north_variance_m2) and self.north_variance_m2 >= 0,
+                     f"las varianzas deben ser finitas y ≥ 0 (recibido: este="
+                     f"{self.east_variance_m2}, norte={self.north_variance_m2})")
+            _require(math.isfinite(self.east_north_covariance_m2),
+                     f"la covarianza debe ser finita (recibido: {self.east_north_covariance_m2})")
 
 
 def decide_reliable(n_rejected: int, n_samples: int, max_rejected_fraction: float) -> bool:
@@ -143,16 +166,35 @@ def decide_reliable(n_rejected: int, n_samples: int, max_rejected_fraction: floa
     return n_rejected / n_samples <= max_rejected_fraction
 
 
+def compute_cloud_covariance(points_m: np.ndarray) -> tuple[float, float, float]:
+    """Varianza este, varianza norte y covarianza este-norte (m²) de una nube (N × 2).
+
+    Usa ``np.cov``, que divide entre N − 1 (la estimación habitual a partir de
+    una muestra). Con menos de 2 puntos no hay nube: devuelve (NaN, NaN, NaN).
+    """
+    if len(points_m) < 2:
+        return math.nan, math.nan, math.nan
+    # Matriz 2 × 2 (rowvar=False: cada fila es un punto y cada columna un eje):
+    # en la diagonal, la varianza este y la norte; fuera, lo que varían juntas.
+    covariance_matrix_m2 = np.cov(points_m, rowvar=False)
+    return (float(covariance_matrix_m2[0, 0]), float(covariance_matrix_m2[1, 1]),
+            float(covariance_matrix_m2[0, 1]))
+
+
 def summarize_sample_cloud(points_m: np.ndarray) -> tuple[float, float]:
     """σ mayor y σ menor (m) de una nube de puntos (N × 2).
 
-    Son las raíces de los dos autovalores de su covarianza (``np.cov``, que
-    divide entre N − 1). Con menos de 2 puntos no hay nube: devuelve (NaN, NaN).
+    Son las raíces de los dos autovalores de su covarianza
+    (``compute_cloud_covariance``). Con menos de 2 puntos no hay nube: devuelve
+    (NaN, NaN).
     """
     if len(points_m) < 2:
         return math.nan, math.nan
     # Covarianza 2 × 2: varianza este, varianza norte y lo que varían juntas.
-    covariance_m2 = np.cov(points_m, rowvar=False)
+    east_variance_m2, north_variance_m2, east_north_covariance_m2 = compute_cloud_covariance(
+        points_m)
+    covariance_m2 = np.array([[east_variance_m2, east_north_covariance_m2],
+                              [east_north_covariance_m2, north_variance_m2]])
     # Autovalores: las varianzas en la dirección en que más se alarga la nube y
     # en la perpendicular. eigvalsh es la función de NumPy para matrices
     # simétricas y los devuelve de menor a mayor.
@@ -276,11 +318,16 @@ def estimate_georef_uncertainty(
         column_px, row_px, **flight_arguments, georef_config=georef_config,
         error_config=error_config, rng=rng)
 
-    # Paso 3: resumir la nube y decidir si la detección es fiable.
+    # Paso 3: resumir la nube (σ y covarianza completa) y decidir si la
+    # detección es fiable.
     major_sigma_m, minor_sigma_m = summarize_sample_cloud(valid_points_m)
+    east_variance_m2, north_variance_m2, east_north_covariance_m2 = compute_cloud_covariance(
+        valid_points_m)
     n_samples = error_config.n_samples
     return GeorefEstimate(
         x_m=nominal_point_m[0], y_m=nominal_point_m[1],
         sigma_m=major_sigma_m, minor_sigma_m=minor_sigma_m,
+        east_variance_m2=east_variance_m2, north_variance_m2=north_variance_m2,
+        east_north_covariance_m2=east_north_covariance_m2,
         rejected_fraction=n_rejected / n_samples,
         is_reliable=decide_reliable(n_rejected, n_samples, error_config.max_rejected_fraction))
