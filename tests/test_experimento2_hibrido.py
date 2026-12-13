@@ -103,7 +103,7 @@ def experiment_result(tmp_path_factory):
     """Ejecuta el experimento una vez con el JSON pequeño (lo comparten varios tests)."""
     base_dir = tmp_path_factory.mktemp("experimento2")
     write_small_photos(base_dir / "fotos")
-    return experiment.run_experiment(make_small_coco(), make_predictions_by_image_id(),
+    return experiment.run_experiment(make_small_coco(), {"yolo": make_predictions_by_image_id()},
                                      base_dir / "salida", SEEDS, images_dir=base_dir / "fotos",
                                      n_resamples=N_RESAMPLES)
 
@@ -112,7 +112,7 @@ def experiment_result(tmp_path_factory):
 def prepared_image_by_id():
     """Las tres imágenes utilizables preparadas (georef de los dos detectores)."""
     coco = make_small_coco()
-    detectors = experiment.build_detectors(make_predictions_by_image_id())
+    detectors = experiment.build_detectors({"yolo": make_predictions_by_image_id()})
     usable_images = [image for image in coco["images"] if image["id"] != 1]
     return {image["id"]: experiment.prepare_image(coco, image, detectors)
             for image in usable_images}
@@ -392,7 +392,7 @@ def test_exp05_otra_ejecucion_con_las_imagenes_en_otro_orden_da_lo_mismo(experim
     coco = make_small_coco()
     coco["images"] = coco["images"][::-1]
     write_small_photos(tmp_path / "fotos")
-    other_result = experiment.run_experiment(coco, make_predictions_by_image_id(),
+    other_result = experiment.run_experiment(coco, {"yolo": make_predictions_by_image_id()},
                                              tmp_path / "salida", SEEDS,
                                              images_dir=tmp_path / "fotos",
                                              n_resamples=N_RESAMPLES)
@@ -425,6 +425,118 @@ def test_exp06_regla_de_la_imagen_de_ejemplo():
     assert choose(rows[:4] + rows[-5:], detector="yolo", ais_delay_s=0.0,
                   variant="with_out_of_photo") == 9
     assert choose([], detector="yolo", ais_delay_s=0.0, variant="with_out_of_photo") is None
+
+
+# --- EXP-07: cuatro detectores (SAHI con NMS y con GREEDYNMM) -----------------------------
+
+
+def make_four_detector_predictions():
+    """YOLO como siempre; «sahi», lo de YOLO más un trozo del boat 10 (falso positivo,
+    IoU 0,3 con él); «sahi_greedynmm», el boat 10 y un falso positivo en 3464 (el boat 20
+    se le escapa). Con estas cajas, la regla de la foto de ejemplo daría la 7172 con
+    YOLO y la 3464 con «sahi_greedynmm» (dos categorías en ella; comprobado al escribir
+    el test): así se ve de qué detector sale la foto."""
+    yolo_predictions = make_predictions_by_image_id()
+    sahi_predictions = {image_id: list(predictions)
+                        for image_id, predictions in yolo_predictions.items()}
+    sahi_predictions[3464] = sahi_predictions[3464] + [
+        make_prediction(3464, [1901, 1981, 12, 20], 0.7)]  # trozo del boat 10
+    greedynmm_predictions = {3464: [make_prediction(3464, [1901, 1981, 40, 20], 0.9),   # boat 10
+                                    make_prediction(3464, [3700, 1000, 40, 20], 0.9)]}  # falso p.
+    return {"yolo": yolo_predictions, "sahi": sahi_predictions,
+            "sahi_greedynmm": greedynmm_predictions}
+
+
+@pytest.fixture(scope="module")
+def four_detector_result(tmp_path_factory):
+    """El experimento con los cuatro detectores (mismo JSON pequeño y mismas semillas)."""
+    base_dir = tmp_path_factory.mktemp("experimento2_cuatro")
+    write_small_photos(base_dir / "fotos")
+    return experiment.run_experiment(make_small_coco(), make_four_detector_predictions(),
+                                     base_dir / "salida", SEEDS, images_dir=base_dir / "fotos",
+                                     n_resamples=N_RESAMPLES)
+
+
+def test_exp07_anadir_detectores_no_cambia_perfecto_ni_yolo(experiment_result,
+                                                           four_detector_result):
+    """EXP-07: las filas de resultados.csv del perfecto y de YOLO son idénticas con dos y
+    con cuatro detectores: los detectores nuevos van al final y no mueven los números
+    aleatorios de los anteriores."""
+    def read_rows_of(result, detectors):
+        return [row for row in read_csv_rows(result["path_by_output"]["resultados"])
+                if row["detector"] in detectors]
+    two_detector_rows = read_rows_of(experiment_result, {"perfecto", "yolo"})
+    assert read_rows_of(four_detector_result, {"perfecto", "yolo"}) == two_detector_rows
+    assert {row["detector"] for row in read_csv_rows(
+        four_detector_result["path_by_output"]["resultados"])} == {
+        "perfecto", "yolo", "sahi", "sahi_greedynmm"}
+
+
+def test_exp07_yolo_conserva_su_flujo_aleatorio_de_georef(prepared_image_by_id):
+    """EXP-07a2: las estimaciones de georef/ de las cajas de YOLO (que salen del Monte
+    Carlo con el flujo de su posición) son las mismas con dos y con cuatro detectores.
+    Los recuentos enteros del JSON pequeño no bastan para verlo. Se compara su repr
+    porque alguna covarianza puede ser NaN (y NaN no es igual a NaN)."""
+    coco = make_small_coco()
+    four_detectors = experiment.build_detectors(make_four_detector_predictions())
+    for image_id, two_detector_prepared in prepared_image_by_id.items():
+        image = next(image for image in coco["images"] if image["id"] == image_id)
+        four_detector_prepared = experiment.prepare_image(coco, image, four_detectors)
+        assert (repr(four_detector_prepared.georeferenced_frame_by_detector["yolo"])
+                == repr(two_detector_prepared.georeferenced_frame_by_detector["yolo"]))
+
+
+def test_exp07_falsos_positivos_de_cada_detector(four_detector_result):
+    """EXP-07b: «sahi» tiene en 3464 el falso positivo de YOLO más el trozo del boat 10;
+    «sahi_greedynmm», solo el suyo de 3464."""
+    false_positives_by_detector_and_image = {
+        "sahi": {"3464": 2, "7172": 0, "7173": 1},
+        "sahi_greedynmm": {"3464": 1, "7172": 0, "7173": 0},
+    }
+    for row in read_csv_rows(four_detector_result["path_by_output"]["resultados"]):
+        if row["detector"] in false_positives_by_detector_and_image:
+            assert int(row["detector_false_positive"]) == false_positives_by_detector_and_image[
+                row["detector"]][row["image_id"]]
+
+
+def test_exp07_comparaciones_entre_detectores(four_detector_result):
+    """EXP-07c: las seis comparaciones entre detectores más 30 s − 0 s; en «sahi_minus_yolo»
+    el brazo A es SAHI y el B, YOLO."""
+    difference_rows = four_detector_result["difference_rows"]
+    assert {row["comparison"] for row in difference_rows} == {
+        "yolo_minus_perfecto", "sahi_minus_perfecto", "sahi_greedynmm_minus_perfecto",
+        "sahi_minus_yolo", "sahi_greedynmm_minus_yolo", "sahi_greedynmm_minus_sahi",
+        "delay_30_minus_0"}
+    row = next(row for row in difference_rows
+               if (row["comparison"], row["site"], row["ais_delay_s"], row["variant"],
+                   row["metric"]) == ("sahi_minus_yolo", "total", 0.0, "with_out_of_photo",
+                                      "vessel_pair_right"))
+    summary_rows = four_detector_result["summary_rows"]
+    assert row["value_a_pct"] == pytest.approx(experiment.find_summary_row(
+        summary_rows, "total", "sahi", 0.0, "with_out_of_photo", "vessel_pair_right")["value_pct"])
+    assert row["value_b_pct"] == pytest.approx(experiment.find_summary_row(
+        summary_rows, "total", "yolo", 0.0, "with_out_of_photo", "vessel_pair_right")["value_pct"])
+
+
+def test_exp07_figuras_de_ejemplo_con_la_misma_foto(experiment_result, four_detector_result):
+    """EXP-07d: una figura de ejemplo por detector real, con la misma foto que con dos
+    detectores (la regla se aplica a YOLO); la de YOLO conserva su nombre."""
+    path_by_output = four_detector_result["path_by_output"]
+    example_names = sorted(name for name in path_by_output if name.startswith("figura_ejemplo"))
+    assert example_names == sorted(
+        f"figura_ejemplo_foto{suffix}.{extension}" for suffix in ("", "_sahi", "_sahi_greedynmm")
+        for extension in ("png", "pdf"))
+    assert four_detector_result["example_image_id"] == experiment_result["example_image_id"]
+    assert four_detector_result["example_image_id"] == 7172
+
+
+def test_exp07_parametros_con_los_cuatro_detectores(four_detector_result):
+    """EXP-07e: parametros.json lista los detectores en orden y la ruta de las
+    predicciones de cada detector real."""
+    with open(four_detector_result["path_by_output"]["parametros"], encoding="utf-8") as file:
+        parameters = json.load(file)
+    assert parameters["detectors"] == ["perfecto", "yolo", "sahi", "sahi_greedynmm"]
+    assert list(parameters["predictions_path_by_detector"]) == ["yolo", "sahi", "sahi_greedynmm"]
 
 
 # --- Resúmenes ----------------------------------------------------------------------------

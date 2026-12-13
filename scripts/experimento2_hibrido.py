@@ -14,20 +14,23 @@ detección → georreferenciación → estimación AIS → correlación → eval
   y la mitad de clase B se reparten con número exacto entre **todas** las
   fotos de una semilla. Barcos de fuera de la foto en una banda de 40 m con la
   densidad de la foto (variante principal) o sin ellos (sensibilidad).
-- **Detectores:** «perfecto» (las cajas anotadas) y YOLO26n a 1280 px con
-  confianza ≥ 0,25, con las predicciones ya guardadas por la línea base (no se
-  ejecuta YOLO). Cada caja de YOLO toma la identidad de la anotada con la que se
-  empareja por IoU ≥ 0,5; sin pareja, es un falso positivo del detector.
+- **Detectores:** «perfecto» (las cajas anotadas) y, con confianza ≥ 0,25 y
+  las predicciones ya guardadas (no se ejecuta ningún modelo), YOLO26n a
+  1280 px (``linea_base_yolo.py``) y YOLO26n por trozos con SAHI, juntando las
+  cajas con NMS (``sahi``) o fundiéndolas con GREEDYNMM (``sahi_greedynmm``,
+  sensibilidad) (``linea_base_sahi.py``). Cada caja de un detector toma la
+  identidad de la anotada con la que se empareja por IoU ≥ 0,5; sin pareja, es
+  un falso positivo del detector.
 - **Evaluación** (``evaluation/hybrid_outcomes.py``): siete casos por detección,
   tres grupos para el operador, «AIS sin detección» y métricas por barco
   anotado observable (situado o no fiable).
 - **Intervalos:** bootstrap por imagen (percentiles del 2,5 y 97,5): las
-  semillas de una misma foto no son independientes. Las diferencias (YOLO −
-  perfecto, 30 s − 0 s, clase B − A) son pareadas: las mismas imágenes en los
-  dos brazos.
+  semillas de una misma foto no son independientes. Las diferencias (entre
+  detectores, 30 s − 0 s, clase B − A) son pareadas: las mismas imágenes en
+  los dos brazos.
 
 Números aleatorios: cada parte tiene su flujo, con semilla
-``[EXPERIMENT_SEED, flujo, semilla, id de la imagen]``. Así, los dos
+``[EXPERIMENT_SEED, flujo, semilla, id de la imagen]``. Así, todos los
 detectores, las dos edades y las dos variantes reciben exactamente los mismos
 barcos y el mismo ruido AIS (números aleatorios comunes, D15: el generador
 guarda la verdad como identidades y usa números aleatorios comunes), y el
@@ -145,6 +148,20 @@ MIN_CONFIDENCE = 0.25
 N_BOOTSTRAP_RESAMPLES = 2000
 
 PREDICTIONS_PATH = Path("runs/linea_base_yolo/imgsz1280/predicciones.json")
+# Predicciones guardadas de cada detector, en el orden en que entran en el
+# experimento (después del perfecto). El orden fija su flujo aleatorio de
+# georef/ (posición 1, 2, 3): añadir un detector al final no cambia los anteriores.
+PREDICTIONS_PATH_BY_DETECTOR = {
+    "yolo": PREDICTIONS_PATH,
+    "sahi": Path("runs/linea_base_sahi/predicciones.json"),
+    "sahi_greedynmm": Path("runs/linea_base_sahi_greedynmm/predicciones.json"),
+}
+# Diferencias pareadas entre detectores (brazo A − brazo B) que se calculan si los
+# dos están en la ejecución: cada uno frente al perfecto, y SAHI frente a YOLO y
+# entre sus dos formas de juntar las cajas.
+DETECTOR_COMPARISONS = (("yolo", "perfecto"), ("sahi", "perfecto"),
+                        ("sahi_greedynmm", "perfecto"), ("sahi", "yolo"),
+                        ("sahi_greedynmm", "yolo"), ("sahi_greedynmm", "sahi"))
 IMAGES_DIR = Path("data/SeaDronesSee_v2/Compressed Version/images/val")
 OUTPUT_DIR = Path("runs/experimento2_hibrido")
 
@@ -241,7 +258,11 @@ GROUP_STYLE = {
     "silent_error": {"color": "#D55E00", "label": "Error sin aviso"},
 }
 # Un color por detector y un marcador por edad.
-DETECTOR_COLOR = {"perfecto": "#0072B2", "yolo": "#CC79A7"}
+DETECTOR_COLOR = {"perfecto": "#0072B2", "yolo": "#CC79A7", "sahi": "#000000",
+                  "sahi_greedynmm": "#56B4E9"}
+# Nombre corto de cada detector en las figuras.
+DETECTOR_LABEL = {"perfecto": "perfecto", "yolo": "YOLO", "sahi": "SAHI",
+                  "sahi_greedynmm": "SAHI-GNMM"}
 DELAY_MARKER = {0.0: "o", 30.0: "s"}
 SITE_TITLE = {NORTH_SEA_SITE: "Mar del Norte", LAKE_CONSTANCE_SITE: "Lago de Constanza",
               TOTAL_LABEL: "Total"}
@@ -291,11 +312,15 @@ def make_rng(stream: int, *keys: int) -> np.random.Generator:
     return np.random.default_rng([EXPERIMENT_SEED, stream, *keys])
 
 
-def build_detectors(predictions_by_image_id: dict[int, list[dict]]) -> list:
-    """Los dos detectores del experimento, en este orden: perfecto y YOLO (umbral 0,25)."""
-    return [AnnotationSource(),
-            StoredPredictionsSource(name="yolo", min_confidence=MIN_CONFIDENCE,
-                                    predictions_by_image_id=predictions_by_image_id)]
+def build_detectors(predictions_by_image_id_by_detector: dict[str, dict[int, list[dict]]]
+                    ) -> list:
+    """Los detectores del experimento: primero el perfecto y después uno por cada
+    entrada de ``predictions_by_image_id_by_detector``, en su orden y con el umbral
+    ``MIN_CONFIDENCE`` (0,25)."""
+    return [AnnotationSource()] + [
+        StoredPredictionsSource(name=detector_name, min_confidence=MIN_CONFIDENCE,
+                                predictions_by_image_id=predictions_by_image_id)
+        for detector_name, predictions_by_image_id in predictions_by_image_id_by_detector.items()]
 
 
 def build_true_pose(frame: FrameMeta) -> CameraPose:
@@ -743,16 +768,19 @@ def summarize(summed_counts_by_key: dict, site_by_image_id: dict[int, str], imag
 def compute_paired_differences(summed_counts_by_key: dict, site_by_image_id: dict[int, str],
                                image_ids: list[int], detectors: list[str], ais_delays_s,
                                variants, n_resamples: int) -> list[dict]:
-    """Filas de ``diferencias_pareadas.csv``: segundo detector − primero (YOLO −
-    perfecto) por edad, y última edad − primera (30 s − 0 s) por detector, en cada
-    sitio y variante, para las métricas por barco (``PAIRED_METRICS``)."""
+    """Filas de ``diferencias_pareadas.csv``: las comparaciones entre detectores de
+    ``DETECTOR_COMPARISONS`` cuyos dos detectores están en la ejecución (p. ej.,
+    YOLO − perfecto), por edad, y última edad − primera (30 s − 0 s) por detector,
+    en cada sitio y variante, para las métricas por barco (``PAIRED_METRICS``)."""
+    detector_pairs = [(detector_a, detector_b) for detector_a, detector_b in DETECTOR_COMPARISONS
+                      if detector_a in detectors and detector_b in detectors]
     comparisons = []  # (nombre, detector, edad, variante, brazo A, brazo B)
     for variant in variants:
-        if len(detectors) >= 2:
+        for detector_a, detector_b in detector_pairs:
             for ais_delay_s in ais_delays_s:
-                comparisons.append((f"{detectors[1]}_minus_{detectors[0]}", None, ais_delay_s,
-                                    variant, (detectors[1], ais_delay_s, variant),
-                                    (detectors[0], ais_delay_s, variant)))
+                comparisons.append((f"{detector_a}_minus_{detector_b}", None, ais_delay_s,
+                                    variant, (detector_a, ais_delay_s, variant),
+                                    (detector_b, ais_delay_s, variant)))
         if len(ais_delays_s) >= 2:
             for detector in detectors:
                 comparisons.append((
@@ -843,9 +871,10 @@ def draw_group_figure(summary_rows: list[dict], detectors, ais_delays_s,
     # Tamaños, grosores, separaciones y posiciones elegidos a ojo (decisión
     # nuestra) para que la figura se lea bien en la memoria; no afectan a los datos.
     sites = SITE_LABELS[:2]
-    figure = Figure(figsize=(9.0, 4.2))
-    panels = figure.subplots(1, len(sites), sharey=True)
     bar_keys = [(detector, ais_delay_s) for detector in detectors for ais_delay_s in ais_delays_s]
+    # Más ancha con más barras: 9 pulgadas hasta 4 barras por sitio y 1 más por cada barra.
+    figure = Figure(figsize=(9.0 + max(0, len(bar_keys) - 4), 4.2))
+    panels = figure.subplots(1, len(sites), sharey=True)
     for panel, site in zip(panels, sites):
         for bar_index, (detector, ais_delay_s) in enumerate(bar_keys):
             bottom_pct = 0.0
@@ -861,7 +890,8 @@ def draw_group_figure(summary_rows: list[dict], detectors, ais_delays_s,
             panel.text(bar_index, 101, f"FP {false_positive_pct:.0f} %".replace(".", ","),
                        ha="center", fontsize=7, color=SECONDARY_TEXT_COLOR)
         panel.set_xticks(range(len(bar_keys)),
-                         [f"{detector}\n{ais_delay_s:g} s" for detector, ais_delay_s in bar_keys])
+                         [f"{DETECTOR_LABEL.get(detector, detector)}\n{ais_delay_s:g} s"
+                          for detector, ais_delay_s in bar_keys], fontsize=8)
         panel.set_title(SITE_TITLE[site], fontsize=10, color=TEXT_COLOR)
         panel.set_ylim(0, 108)
         style_panel(panel)
@@ -894,7 +924,10 @@ def draw_interval_figure(summary_rows: list[dict], metrics_and_titles, detectors
                                        metric)
                 if row["value_pct"] is None:
                     continue
-                horizontal_position = site_index + 0.15 * (point_index - (len(point_keys) - 1) / 2)
+                # Los puntos de un sitio ocupan como mucho 0,8 de la distancia entre sitios.
+                point_spacing = min(0.15, 0.8 / len(point_keys))
+                horizontal_position = site_index + point_spacing * (
+                    point_index - (len(point_keys) - 1) / 2)
                 # Sin intervalo (menos de 2 imágenes), barra de longitud 0.
                 has_interval = row["ci_low_pct"] is not None
                 error_low = row["value_pct"] - row["ci_low_pct"] if has_interval else 0.0
@@ -904,8 +937,8 @@ def draw_interval_figure(summary_rows: list[dict], metrics_and_titles, detectors
                                color=DETECTOR_COLOR.get(detector, TEXT_COLOR),
                                marker=DELAY_MARKER.get(ais_delay_s, "o"), markersize=5,
                                capsize=2, linewidth=1,
-                               label=(f"{detector}, {ais_delay_s:g} s"
-                                      if site_index == 0 else None))
+                               label=(f"{DETECTOR_LABEL.get(detector, detector)}, "
+                                      f"{ais_delay_s:g} s" if site_index == 0 else None))
         panel.set_xticks(range(len(sites)), [SITE_TITLE[site] for site in sites])
         panel.set_title(panel_title, fontsize=9, color=TEXT_COLOR)
         panel.set_ylim(0, 100)
@@ -913,12 +946,15 @@ def draw_interval_figure(summary_rows: list[dict], metrics_and_titles, detectors
     panels[0].set_ylabel("%", color=SECONDARY_TEXT_COLOR)
     # Leyenda debajo de los paneles (para que no tape los puntos) y, debajo de
     # ella, la nota (para que no se monten en las figuras estrechas).
+    # Con más de 4 puntos por sitio, la leyenda va en dos filas (4 columnas como mucho).
+    legend_columns = min(len(point_keys), 4)
+    legend_rows = -(-len(point_keys) // legend_columns)  # división redondeando hacia arriba
     figure.legend(*panels[0].get_legend_handles_labels(), loc="lower center",
-                  bbox_to_anchor=(0.5, 0.05), ncol=len(point_keys), frameon=False, fontsize=7)
+                  bbox_to_anchor=(0.5, 0.05), ncol=legend_columns, frameon=False, fontsize=7)
     figure.suptitle(title, fontsize=10, color=TEXT_COLOR)
     figure.text(0.01, 0.01, "Barras: intervalo del 95 % (bootstrap por imagen).", fontsize=7,
                 color=SECONDARY_TEXT_COLOR)
-    figure.tight_layout(rect=(0, 0.14, 1, 0.93))
+    figure.tight_layout(rect=(0, 0.08 + 0.06 * legend_rows, 1, 0.93))
     return save_figure(figure, path_without_suffix)
 
 
@@ -1034,7 +1070,9 @@ def build_parameters(prepared_images: list[PreparedImage], seeds, ais_delays_s, 
         "min_confidence": MIN_CONFIDENCE,
         "min_confidence_note": ("valor por defecto de Ultralytics; medido en las 616 imágenes de "
                                 "validación que no entran en el híbrido (precisión 0,90)"),
-        "predictions_path": str(PREDICTIONS_PATH),
+        "predictions_path_by_detector": {
+            detector.name: str(PREDICTIONS_PATH_BY_DETECTOR[detector.name])
+            for detector in detectors if detector.name in PREDICTIONS_PATH_BY_DETECTOR},
         "band_width_m": BAND_WIDTH_M,
         "n_bootstrap_resamples": N_BOOTSTRAP_RESAMPLES,
         "n_images_by_site": {site: sum(1 for prepared in prepared_images
@@ -1061,18 +1099,20 @@ def build_parameters(prepared_images: list[PreparedImage], seeds, ais_delays_s, 
     }
 
 
-def run_experiment(coco: dict, predictions_by_image_id: dict[int, list[dict]], output_dir: Path,
-                   seeds, *, ais_delays_s=AIS_DELAYS_S, variants=VARIANTS,
+def run_experiment(coco: dict, predictions_by_image_id_by_detector: dict[str, dict],
+                   output_dir: Path, seeds, *, ais_delays_s=AIS_DELAYS_S, variants=VARIANTS,
                    images_dir: Path = IMAGES_DIR, example_image_id: int | None = None,
                    n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> dict:
     """Ejecuta el experimento 2 y escribe todas las salidas en ``output_dir``.
 
-    Las imágenes se procesan por id creciente, así que el resultado no depende
-    del orden del JSON. Devuelve las rutas escritas (``path_by_output``), las
-    filas del resumen y de las diferencias, la imagen de ejemplo y los tiempos.
+    ``predictions_by_image_id_by_detector``: las predicciones guardadas de cada
+    detector real, en el orden en que entran (el perfecto se añade siempre el
+    primero). Las imágenes se procesan por id creciente, así que el resultado no
+    depende del orden del JSON. Devuelve las rutas escritas (``path_by_output``),
+    las filas del resumen y de las diferencias, la imagen de ejemplo y los tiempos.
     """
     start_s = time.perf_counter()
-    detectors = build_detectors(predictions_by_image_id)
+    detectors = build_detectors(predictions_by_image_id_by_detector)
     detector_names = [detector.name for detector in detectors]
     usable_images, _ = select_usable_images(coco["images"])
     usable_images = sorted(usable_images, key=lambda image: image["id"])
@@ -1114,11 +1154,14 @@ def run_experiment(coco: dict, predictions_by_image_id: dict[int, list[dict]], o
                        ("ais_without_detection_recall", "Exhaustividad")),
         detector_names, ais_delays_s, "Experimento 2: «AIS sin detección»",
         output_dir / "figura_ais_sin_deteccion")
-    # Figura de ejemplo: YOLO (el último detector), sin retraso, variante principal,
-    # primera semilla; la imagen, con la regla fija o la que se pida.
-    example_detector = detector_names[-1]
-    if example_image_id is None:
-        example_image_id = choose_example_image_id(detection_rows, detector=example_detector,
+    # Figuras de ejemplo: una por detector real (todos menos el perfecto), con la
+    # misma foto para poder compararlas (decisión del autor, 14/12), sin retraso,
+    # variante principal y primera semilla. La foto, con la regla fija aplicada al
+    # primer detector real (YOLO) o la que se pida. La de YOLO conserva el nombre
+    # figura_ejemplo_foto; las demás llevan el nombre del detector detrás.
+    example_detectors = detector_names[1:]
+    if example_image_id is None and example_detectors:
+        example_image_id = choose_example_image_id(detection_rows, detector=example_detectors[0],
                                                    ais_delay_s=ais_delays_s[0],
                                                    variant=variants[0])
     if example_image_id is not None:
@@ -1133,9 +1176,12 @@ def run_experiment(coco: dict, predictions_by_image_id: dict[int, list[dict]], o
             out_of_photo_first_vessel_id=n_observed_total,
             ais_class_by_vessel_id=ais_class_by_vessel_id, mmsi_by_vessel_id=mmsi_by_vessel_id,
             ais_delays_s=ais_delays_s[:1], variants=variants[:1])
-        example_run = next(run for run in example_runs if run.detector == example_detector)
-        figure_paths += draw_example_figure(prepared_by_image_id[example_image_id], example_run,
-                                            images_dir, output_dir / "figura_ejemplo_foto")
+        for detector_index, example_detector in enumerate(example_detectors):
+            example_run = next(run for run in example_runs if run.detector == example_detector)
+            figure_name = ("figura_ejemplo_foto" if detector_index == 0
+                           else f"figura_ejemplo_foto_{example_detector}")
+            figure_paths += draw_example_figure(prepared_by_image_id[example_image_id],
+                                                example_run, images_dir, output_dir / figure_name)
     end_s = time.perf_counter()
 
     n_image_seeds = len(prepared_images) * len(seeds)
@@ -1180,14 +1226,17 @@ def main() -> None:
     argument_parser.add_argument("--example-image-id", type=int, default=None)
     arguments = argument_parser.parse_args()
 
+    predictions_by_image_id_by_detector = {
+        detector_name: load_stored_predictions(predictions_path)
+        for detector_name, predictions_path in PREDICTIONS_PATH_BY_DETECTOR.items()}
     result = run_experiment(georef_script.load_annotations(georef_script.ANNOTATIONS_PATH),
-                            load_stored_predictions(PREDICTIONS_PATH), arguments.output_dir,
+                            predictions_by_image_id_by_detector, arguments.output_dir,
                             tuple(range(arguments.n_seeds)),
                             example_image_id=arguments.example_image_id)
     for row in result["summary_rows"]:
         if row["variant"] == MAIN_VARIANT and row["metric"].startswith("vessel_"):
             interval_text = format_interval(row, "value_pct", "ci_low_pct", "ci_high_pct")
-            print(f"{row['site']:15} {row['detector']:9} {row['ais_delay_s']:4g} s "
+            print(f"{row['site']:15} {row['detector']:14} {row['ais_delay_s']:4g} s "
                   f"{row['metric']:42} {interval_text}")
     print(f"Imagen de ejemplo: {result['example_image_id']}")
     for name, seconds in result["timing_s"].items():
