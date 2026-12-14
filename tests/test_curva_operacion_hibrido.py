@@ -10,6 +10,8 @@ SAHI-GREEDYNMM.
 
 import csv
 import dataclasses
+import json
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -346,6 +348,13 @@ def test_run_hybrid_curve_pequena(tmp_path):
     assert len(read_csv_rows(result["path_by_output"]["resumen"])) == 3 * 2 * 2 * 20
     assert len(read_csv_rows(result["path_by_output"]["coste_marginal"])) == 3 * 2 * 2 * 6
     assert set(OUTCOME_GROUPS) <= set(read_csv_rows(result["path_by_output"]["recuentos"])[0])
+    # Etiquetas con los símbolos de la memoria (k_border, no k_borde).
+    for path in result["path_by_output"].values():
+        assert re.search(r"k_borde(?!r)", path.read_text(encoding="utf-8")) is None, path
+    notes = {row["note"] for row in read_csv_rows(result["path_by_output"]["resumen"])}
+    assert "criterio del borde apagado (k_border = k_gate = 3)" in notes
+    parameters = json.loads(result["path_by_output"]["parametros"].read_text(encoding="utf-8"))
+    assert parameters["symbol_by_parameter"] == operating_curve.SYMBOL_BY_PARAMETER
 
 
 def test_run_hybrid_curve_sin_delta_elegido_da_error(tmp_path):

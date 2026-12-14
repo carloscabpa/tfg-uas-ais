@@ -147,6 +147,13 @@ SCENARIO_CONFIG = ScenarioConfig()
 AIS_CONFIG = AISConfig()
 CORRELATION_CONFIG = CorrelationConfig()  # la referencia: k_gate 3, k_borde 2,5, δ 1
 
+# Símbolo de cada parámetro en la memoria, para las etiquetas de las salidas
+# (CSV, parametros.json y figuras). En el código siguen los nombres de los campos
+# de CorrelationConfig (decisión del autor, 14/12: k_border, no k_borde).
+SYMBOL_BY_PARAMETER = {"ambiguity_margin": "δ",
+                       "borderline_pair_cost": "k_border",
+                       "max_pair_cost": "k_gate"}
+
 # Nombre del punto «sin ambigüedad» (no es un valor de δ: no tiene valor).
 NO_AMBIGUITY = "no_ambiguity"
 NO_AMBIGUITY_NOTE = ("las ambiguas se cuentan como compatibles: nada va a revisión "
@@ -240,8 +247,8 @@ def describe_sweep_point(point: SweepPoint) -> str:
     borderline_pair_cost = point.config.borderline_pair_cost
     max_pair_cost = point.config.max_pair_cost
     if borderline_pair_cost == max_pair_cost:
-        return (f"criterio del borde apagado (k_borde = k_gate = "
-                f"{format_number(max_pair_cost)})")
+        return (f"criterio del borde apagado ({SYMBOL_BY_PARAMETER['borderline_pair_cost']} = "
+                f"{SYMBOL_BY_PARAMETER['max_pair_cost']} = {format_number(max_pair_cost)})")
     if point.parameter == "max_pair_cost":
         return (f"con k_gate = {format_number(max_pair_cost)}, el criterio del borde solo "
                 f"actúa entre {format_number(borderline_pair_cost)} y "
@@ -403,8 +410,9 @@ def summarize(rows: list[dict], *, n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> 
 
 
 def format_point(parameter: str, value: float) -> str:
-    """Nombre corto de un punto del barrido: «borderline_pair_cost=2,5»."""
-    return f"{parameter}={format_number(value)}"
+    """Nombre corto de un punto del barrido, con el símbolo de la memoria:
+    ``("borderline_pair_cost", 2.5)`` → «k_border=2,5»."""
+    return f"{SYMBOL_BY_PARAMETER[parameter]}={format_number(value)}"
 
 
 def make_paired_bootstrap_rng(n_vessels: int, ais_delay_s: float,
@@ -780,7 +788,8 @@ def run_phase(phase: str, seeds, output_dir: Path, *, chosen_margin: float | Non
         "sweep": {"ambiguity_margin": list(AMBIGUITY_MARGINS),
                   "borderline_pair_cost": list(BORDERLINE_PAIR_COSTS),
                   "max_pair_cost": list(MAX_PAIR_COSTS)},
-        "sweep_notes": {f"{point.parameter}={point.value}": describe_sweep_point(point)
+        "symbol_by_parameter": SYMBOL_BY_PARAMETER,
+        "sweep_notes": {format_point(point.parameter, point.value): describe_sweep_point(point)
                         for point in sweep_points if describe_sweep_point(point)},
         "chosen_margin": chosen_margin,
         "paired_comparisons": [[format_point(*point_a), format_point(*point_b)]

@@ -438,6 +438,7 @@ def run_hybrid_curve(coco: dict, predictions_by_image_id_by_detector: dict[str, 
         "sweep": {"ambiguity_margin": list(operating_curve.AMBIGUITY_MARGINS),
                   "borderline_pair_cost": list(operating_curve.BORDERLINE_PAIR_COSTS),
                   "max_pair_cost": list(operating_curve.MAX_PAIR_COSTS)},
+        "symbol_by_parameter": operating_curve.SYMBOL_BY_PARAMETER,
         "marginal_cost_segments": [list(segment)
                                    for segment in operating_curve.MARGINAL_COST_SEGMENTS],
         "n_bootstrap_resamples": n_resamples,

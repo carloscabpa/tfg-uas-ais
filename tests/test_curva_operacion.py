@@ -6,6 +6,7 @@
 import csv
 import json
 import math
+import re
 from dataclasses import replace
 
 import pytest
@@ -75,7 +76,35 @@ def test_describe_sweep_point_borde_estrecho_con_k_gate_2_75():
 def test_describe_sweep_point_borde_apagado_con_k_borde_igual_a_k_gate():
     point = operating_curve.SweepPoint(
         "borderline_pair_cost", 3.0, replace(REFERENCE_CONFIG, borderline_pair_cost=3.0))
-    assert "apagado" in operating_curve.describe_sweep_point(point)
+    note = operating_curve.describe_sweep_point(point)
+    assert "apagado" in note
+    assert "(k_border = k_gate = 3)" in note  # símbolo de la memoria (decisión del autor, 14/12)
+
+
+def test_symbol_by_parameter_son_los_simbolos_de_la_memoria():
+    assert operating_curve.SYMBOL_BY_PARAMETER == {"ambiguity_margin": "δ",
+                                                   "borderline_pair_cost": "k_border",
+                                                   "max_pair_cost": "k_gate"}
+
+
+@pytest.mark.parametrize("parameter, value, expected_label", [
+    ("ambiguity_margin", 0.5, "δ=0,5"),
+    ("borderline_pair_cost", 2.0, "k_border=2"),
+    ("max_pair_cost", 2.75, "k_gate=2,75"),
+])
+def test_format_point_usa_el_simbolo(parameter, value, expected_label):
+    assert operating_curve.format_point(parameter, value) == expected_label
+
+
+def contains_old_border_symbol(text):
+    """True si el texto contiene el símbolo antiguo «k_borde» (y no «k_border»)."""
+    return re.search(r"k_borde(?!r)", text) is not None
+
+
+def test_contains_old_border_symbol_distingue_los_dos_simbolos():
+    """El ayudante de los tests puede fallar: reconoce el antiguo y no el nuevo."""
+    assert contains_old_border_symbol("(k_borde = k_gate = 3)")
+    assert not contains_old_border_symbol("(k_border = k_gate = 3)")
 
 
 def test_describe_sweep_point_sin_nota_para_delta():
@@ -245,8 +274,8 @@ def test_compute_paired_difference_a_mano():
         rows, ((("borderline_pair_cost", 2.0), ("borderline_pair_cost", 2.5)),),
         n_resamples=200)
     assert review_row["metric"] == "review"
-    assert review_row["point_a"] == "borderline_pair_cost=2"
-    assert review_row["point_b"] == "borderline_pair_cost=2,5"
+    assert review_row["point_a"] == "k_border=2"
+    assert review_row["point_b"] == "k_border=2,5"
     assert review_row["value_a_pct"] == pytest.approx(100 * 10 / 20)
     assert review_row["value_b_pct"] == pytest.approx(100 * 7 / 20)
     assert review_row["difference_pp"] == pytest.approx(100 * 3 / 20)
@@ -531,6 +560,15 @@ def test_run_calibration_pequena(tmp_path):
         assert path.exists()
     assert chosen_margin_path.exists()
     assert result["decision"]["chosen_margin"] == 1.0  # δ solo no puede mejorar los dos ejes
+    # Etiquetas con los símbolos de la memoria: ningún fichero de texto escrito
+    # lleva el símbolo antiguo, y parametros.json da la correspondencia.
+    for path in list(result["path_by_output"].values()) + [chosen_margin_path]:
+        if path.suffix in (".csv", ".json"):
+            assert not contains_old_border_symbol(path.read_text(encoding="utf-8")), path
+    parameters = json.loads(result["path_by_output"]["parametros"].read_text(encoding="utf-8"))
+    assert parameters["symbol_by_parameter"] == operating_curve.SYMBOL_BY_PARAMETER
+    assert "k_border=3" in parameters["sweep_notes"]
+    assert "k_gate=2,75" in parameters["sweep_notes"]
 
 
 def test_run_evaluation_sin_fichero_da_error(tmp_path):
