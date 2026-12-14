@@ -65,6 +65,7 @@ __pycache__/
 venv/
 .env
 .pytest_cache/
+.coverage
 *.egg-info/
 .ipynb_checkpoints/
 
