@@ -65,8 +65,10 @@ class CorrelationConfig:
     """Parámetros de la correlación.
 
     Valores de partida elegidos antes de los experimentos, con el criterio que
-    explica cada comentario. El experimento 2 los estudia con semillas
-    distintas de las de evaluación.
+    explica cada comentario. La curva de operación (A9,
+    ``scripts/curva_operacion.py``) los varía de uno en uno, con semillas de
+    calibración distintas de las de evaluación; δ se mantuvo en 1
+    (``configs/delta_elegido.json``).
 
     Los tres umbrales se comparan con el coste de una pareja: en el modo normal
     se mide en «dudas» (coste normalizado); en el de umbral fijo, en múltiplos
@@ -99,8 +101,9 @@ class CorrelationConfig:
     # Una alternativa cuenta como claramente peor si está al menos 1 duda más
     # lejos que la pareja. Diferencias menores pueden deberse al error normal
     # de las posiciones, así que no permiten saber cuál es la buena. Valor de
-    # partida elegido por nosotros; el experimento 2 estudia qué pasa al
-    # subirlo o bajarlo.
+    # partida elegido por nosotros. La curva de operación (A9) estudia qué
+    # pasa al cambiarlo: subirlo manda más parejas a revisión y deja menos
+    # errores sin aviso; bajarlo, al revés.
     ambiguity_margin: float = 1.0
     # Por encima de 2,5 dudas (y hasta 3) la pareja se acepta, pero se marca
     # como dudosa para el operador: ahí caen unas 3 de cada 100 parejas
