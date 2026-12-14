@@ -1,0 +1,49 @@
+{
+  "ambiguity_margin": 1.0,
+  "reference_ambiguity_margin": 1.0,
+  "reference_kept": true,
+  "improving_candidates": [],
+  "rule": "δ = 1 se mantiene salvo que otro δ lo mejore en los dos ejes a la vez (menos % a revisión y menos % de error sin aviso), con intervalos bootstrap al 95 % que no se solapen en ninguno de los dos ejes (que se toquen cuenta como solapar), con 5 barcos y en los retrasos de 0 y 30 s a la vez. Si hay varios candidatos, el más cercano a 1; si dos están a la misma distancia, el menor.",
+  "rule_vessel_count": 5,
+  "rule_ais_delays_s": [
+    0.0,
+    30.0
+  ],
+  "reference_intervals": [
+    {
+      "ais_delay_s": 0.0,
+      "review_ci_pct": [
+        34.15478270065331,
+        41.55412814129919
+      ],
+      "silent_error_ci_pct": [
+        3.7033833141099577,
+        6.587514433017376
+      ]
+    },
+    {
+      "ais_delay_s": 30.0,
+      "review_ci_pct": [
+        57.96059891998038,
+        64.9203791745044
+      ],
+      "silent_error_ci_pct": [
+        3.050847457627119,
+        5.681913195500153
+      ]
+    }
+  ],
+  "confidence_level": 0.95,
+  "n_bootstrap_resamples": 2000,
+  "calibration_seeds": {
+    "first": 100000,
+    "last": 100499,
+    "count": 500
+  },
+  "evaluation_seeds_reserved": {
+    "first": 200000,
+    "last": 200499,
+    "count": 500
+  },
+  "written_by": "scripts/curva_operacion.py --phase calibration"
+}
