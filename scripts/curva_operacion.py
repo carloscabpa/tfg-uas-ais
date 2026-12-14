@@ -75,6 +75,7 @@ from tfg_uas_ais.evaluation.hybrid_outcomes import (
     DETECTOR_FALSE_POSITIVE,
     FALSE_POSITIVE_CATEGORIES,
     OUTCOME_GROUPS,
+    compute_paired_frame_bootstrap_difference,
     count_outcome_groups,
 )
 from tfg_uas_ais.evaluation.outcomes import (
@@ -161,6 +162,20 @@ NUMERATOR_COLUMN_BY_METRIC = {
     "resolved": "resolved",
 }
 SUMMARY_METRICS = tuple(NUMERATOR_COLUMN_BY_METRIC)
+
+# Comparaciones pareadas (mismos escenarios y mismos remuestreos en los dos
+# brazos), solo para informar: no eligen nada (petición del autor, 14/12). Cada
+# una es (punto A, punto B) y se calcula A − B.
+PAIRED_COMPARISONS = ((("borderline_pair_cost", 2.0), ("borderline_pair_cost", 2.5)),)
+PAIRED_METRICS = ("review", "silent_error")
+# Tramos de δ del coste marginal (revisiones por punto de error quitado): de 0,5
+# en 0,5, de 0 a 3. Con tramos de 0,25 el error baja a veces una fracción de punto
+# y el cociente se dispara por puro ruido (decisión nuestra).
+MARGINAL_COST_SEGMENTS = ((0.0, 0.5), (0.5, 1.0), (1.0, 1.5), (1.5, 2.0), (2.0, 2.5),
+                          (2.5, 3.0))
+# Código de los remuestreos de las diferencias pareadas en la semilla del
+# bootstrap, para que no coincidan con los del resumen (decisión nuestra).
+PAIRED_BOOTSTRAP_CODE = 1
 
 # Colores de la paleta Okabe-Ito (Okabe e Ito, 2008), que distinguen también las
 # personas con daltonismo, y un marcador por retraso, por si se imprime en blanco
@@ -329,6 +344,28 @@ def make_bootstrap_rng(n_vessels: int, ais_delay_s: float, metric: str) -> np.ra
                                   SUMMARY_METRICS.index(metric)])
 
 
+def group_scenario_rows(rows: list[dict]) -> dict[tuple, dict[tuple, dict[int, dict]]]:
+    """Ordena las filas de los escenarios así: (densidad, retraso) → (parámetro,
+    valor) → semilla → fila, conservando el orden de primera aparición.
+
+    Lanza ValueError si los puntos de un grupo no tienen los mismos escenarios
+    (sin eso no se podrían comparar ni remuestrear juntos).
+    """
+    row_by_seed_by_point_by_group: dict[tuple, dict[tuple, dict[int, dict]]] = {}
+    for row in rows:
+        group_key = (row["n_vessels"], row["ais_delay_s"])
+        point_key = (row["parameter"], row["value"])
+        row_by_seed_by_point_by_group.setdefault(group_key, {}).setdefault(
+            point_key, {})[row["seed"]] = row
+    for (n_vessels, ais_delay_s), row_by_seed_by_point in row_by_seed_by_point_by_group.items():
+        seeds = sorted(next(iter(row_by_seed_by_point.values())))
+        for (parameter, value), row_by_seed in row_by_seed_by_point.items():
+            _require(sorted(row_by_seed) == seeds,
+                     f"el punto ({parameter}, {value}) con {n_vessels} barcos y "
+                     f"{ais_delay_s} s no tiene los mismos escenarios que los demás")
+    return row_by_seed_by_point_by_group
+
+
 def summarize(rows: list[dict], *, n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> list[dict]:
     """Una fila por (densidad, retraso, punto), en el orden de primera aparición.
 
@@ -341,21 +378,10 @@ def summarize(rows: list[dict], *, n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> 
                      for point in build_sweep_points(CORRELATION_CONFIG)}
     note_by_point[(NO_AMBIGUITY, None)] = NO_AMBIGUITY_NOTE
 
-    row_by_seed_by_point_by_group: dict[tuple, dict[tuple, dict[int, dict]]] = {}
-    for row in rows:
-        group_key = (row["n_vessels"], row["ais_delay_s"])
-        point_key = (row["parameter"], row["value"])
-        row_by_seed_by_point_by_group.setdefault(group_key, {}).setdefault(
-            point_key, {})[row["seed"]] = row
-
     summary_rows = []
-    for (n_vessels, ais_delay_s), row_by_seed_by_point in row_by_seed_by_point_by_group.items():
-        seeds = sorted(next(iter(row_by_seed_by_point.values())))
+    for (n_vessels, ais_delay_s), row_by_seed_by_point in group_scenario_rows(rows).items():
         for (parameter, value), row_by_seed in row_by_seed_by_point.items():
-            _require(sorted(row_by_seed) == seeds,
-                     f"el punto ({parameter}, {value}) con {n_vessels} barcos y "
-                     f"{ais_delay_s} s no tiene los mismos escenarios que los demás")
-            scenario_rows = [row_by_seed[seed] for seed in seeds]
+            scenario_rows = [row_by_seed[seed] for seed in sorted(row_by_seed)]
             totals = [row["n_detections"] for row in scenario_rows]
             summary_row = {"n_vessels": n_vessels, "ais_delay_s": ais_delay_s,
                            "parameter": parameter, "value": value,
@@ -371,6 +397,120 @@ def summarize(rows: list[dict], *, n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> 
             summary_row["note"] = note_by_point.get((parameter, value), "")
             summary_rows.append(summary_row)
     return summary_rows
+
+
+# --- Comparaciones pareadas --------------------------------------------------------------------
+
+
+def format_point(parameter: str, value: float) -> str:
+    """Nombre corto de un punto del barrido: «borderline_pair_cost=2,5»."""
+    return f"{parameter}={format_number(value)}"
+
+
+def make_paired_bootstrap_rng(n_vessels: int, ais_delay_s: float,
+                              metric: str) -> np.random.Generator:
+    """Generador de los remuestreos pareados de un grupo y una métrica. Es el mismo
+    en todas las comparaciones y tramos del grupo: todas usan los mismos remuestreos."""
+    return np.random.default_rng([BOOTSTRAP_SEED, PAIRED_BOOTSTRAP_CODE, n_vessels,
+                                  int(round(ais_delay_s)), SUMMARY_METRICS.index(metric)])
+
+
+def compute_paired_difference(row_by_seed_a: dict[int, dict], row_by_seed_b: dict[int, dict],
+                              metric: str, *, rng: np.random.Generator,
+                              n_resamples: int) -> dict:
+    """Diferencia A − B de una métrica, en puntos de %, con su intervalo bootstrap
+    **pareado**: cada remuestreo elige escenarios y se lleva los dos brazos de cada
+    uno, así que lo que tienen en común los dos brazos no cuenta como diferencia.
+
+    Cada brazo es el cociente de sumas (Σ casos / Σ detecciones). Devuelve los dos
+    valores, la diferencia, el intervalo y si es significativa (el intervalo no
+    incluye el 0).
+    """
+    seeds = sorted(row_by_seed_a)
+    _require(sorted(row_by_seed_b) == seeds, "los dos brazos deben tener los mismos escenarios")
+    numerator_column = NUMERATOR_COLUMN_BY_METRIC[metric]
+    numerators_a = [row_by_seed_a[seed][numerator_column] for seed in seeds]
+    totals_a = [row_by_seed_a[seed]["n_detections"] for seed in seeds]
+    numerators_b = [row_by_seed_b[seed][numerator_column] for seed in seeds]
+    totals_b = [row_by_seed_b[seed]["n_detections"] for seed in seeds]
+    value_a_pct = 100 * sum(numerators_a) / sum(totals_a)
+    value_b_pct = 100 * sum(numerators_b) / sum(totals_b)
+    ci_low, ci_high = compute_paired_frame_bootstrap_difference(
+        numerators_a, totals_a, numerators_b, totals_b, rng=rng, n_resamples=n_resamples)
+    return {"value_a_pct": value_a_pct, "value_b_pct": value_b_pct,
+            "difference_pp": value_a_pct - value_b_pct,
+            "ci_low_pp": 100 * ci_low, "ci_high_pp": 100 * ci_high,
+            # El intervalo no incluye el 0 si está entero por encima o por debajo.
+            "is_significant": ci_low > 0 or ci_high < 0}
+
+
+def compute_paired_differences(rows: list[dict], comparisons=PAIRED_COMPARISONS, *,
+                               n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> list[dict]:
+    """Para cada (densidad, retraso), cada comparación (A, B) y cada métrica de
+    ``PAIRED_METRICS``, la diferencia pareada A − B (``compute_paired_difference``)."""
+    difference_rows = []
+    for (n_vessels, ais_delay_s), row_by_seed_by_point in group_scenario_rows(rows).items():
+        for point_a, point_b in comparisons:
+            _require(point_a in row_by_seed_by_point and point_b in row_by_seed_by_point,
+                     f"faltan los puntos {point_a} o {point_b} con {n_vessels} barcos y "
+                     f"{ais_delay_s} s")
+            for metric in PAIRED_METRICS:
+                difference_rows.append({
+                    "n_vessels": n_vessels, "ais_delay_s": ais_delay_s,
+                    "point_a": format_point(*point_a), "point_b": format_point(*point_b),
+                    "metric": metric,
+                    **compute_paired_difference(
+                        row_by_seed_by_point[point_a], row_by_seed_by_point[point_b], metric,
+                        rng=make_paired_bootstrap_rng(n_vessels, ais_delay_s, metric),
+                        n_resamples=n_resamples)})
+    return difference_rows
+
+
+def compute_marginal_costs(rows: list[dict], segments=MARGINAL_COST_SEGMENTS, *,
+                           n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> list[dict]:
+    """Coste marginal de cada tramo de δ: cuántas revisiones más cuesta cada punto
+    de error sin aviso que se quita al pasar de ``from_margin`` a ``to_margin``.
+
+    Para cada (densidad, retraso) y tramo: la subida de la revisión (hasta − desde)
+    y la bajada del error sin aviso (desde − hasta), en puntos de %, cada una con su
+    intervalo pareado; y ``reviews_per_error_point`` = subida / bajada, o None si el
+    error no baja (no hay nada que comprar). El cociente no lleva intervalo.
+    """
+    cost_rows = []
+    for (n_vessels, ais_delay_s), row_by_seed_by_point in group_scenario_rows(rows).items():
+        for from_margin, to_margin in segments:
+            from_point = ("ambiguity_margin", from_margin)
+            to_point = ("ambiguity_margin", to_margin)
+            _require(from_point in row_by_seed_by_point and to_point in row_by_seed_by_point,
+                     f"falta δ = {from_margin} o δ = {to_margin} con {n_vessels} barcos y "
+                     f"{ais_delay_s} s")
+            review_increase = compute_paired_difference(
+                row_by_seed_by_point[to_point], row_by_seed_by_point[from_point], "review",
+                rng=make_paired_bootstrap_rng(n_vessels, ais_delay_s, "review"),
+                n_resamples=n_resamples)
+            silent_error_decrease = compute_paired_difference(
+                row_by_seed_by_point[from_point], row_by_seed_by_point[to_point],
+                "silent_error",
+                rng=make_paired_bootstrap_rng(n_vessels, ais_delay_s, "silent_error"),
+                n_resamples=n_resamples)
+            decrease_pp = silent_error_decrease["difference_pp"]
+            cost_rows.append({
+                "n_vessels": n_vessels, "ais_delay_s": ais_delay_s,
+                "from_margin": from_margin, "to_margin": to_margin,
+                "review_from_pct": review_increase["value_b_pct"],
+                "review_to_pct": review_increase["value_a_pct"],
+                "review_increase_pp": review_increase["difference_pp"],
+                "review_increase_ci_low_pp": review_increase["ci_low_pp"],
+                "review_increase_ci_high_pp": review_increase["ci_high_pp"],
+                "silent_error_from_pct": silent_error_decrease["value_a_pct"],
+                "silent_error_to_pct": silent_error_decrease["value_b_pct"],
+                "silent_error_decrease_pp": decrease_pp,
+                "silent_error_decrease_ci_low_pp": silent_error_decrease["ci_low_pp"],
+                "silent_error_decrease_ci_high_pp": silent_error_decrease["ci_high_pp"],
+                "reviews_per_error_point": (review_increase["difference_pp"] / decrease_pp
+                                            if decrease_pp > 0 else None),
+            })
+    return cost_rows
 
 
 # --- Regla de elección de δ ---------------------------------------------------------------
@@ -575,26 +715,37 @@ def draw_operating_curve(summary_rows: list[dict], *, n_vessels: int, chosen_mar
 
 
 def run_phase(phase: str, seeds, output_dir: Path, *, chosen_margin: float | None,
-              vessel_counts, ais_delays_s, n_resamples: int) -> tuple[dict, list[dict]]:
-    """Parte común de las dos fases: barrido, resumen, CSV y figuras.
+              vessel_counts, ais_delays_s, n_resamples: int) -> tuple[dict, dict]:
+    """Parte común de las dos fases: barrido, resumen, diferencias pareadas, coste
+    marginal, CSV y figuras.
 
     ``chosen_margin`` es el δ que se marca en la figura (None en la calibración,
     antes de elegirlo: entonces solo se marca δ = 1). Devuelve las rutas escritas
-    y las filas del resumen.
+    y las filas de cada tabla (``summary``, ``paired_differences``,
+    ``marginal_costs``).
     """
     start_s = time.perf_counter()
     sweep_points = build_sweep_points(CORRELATION_CONFIG)
     rows = run_sweep(vessel_counts, ais_delays_s, seeds, sweep_points)
     sweep_end_s = time.perf_counter()
     summary_rows = summarize(rows, n_resamples=n_resamples)
+    table_rows_by_name = {
+        "summary": summary_rows,
+        "paired_differences": compute_paired_differences(rows, n_resamples=n_resamples),
+        "marginal_costs": compute_marginal_costs(rows, n_resamples=n_resamples),
+    }
     summary_end_s = time.perf_counter()
 
     output_dir.mkdir(parents=True, exist_ok=True)
     path_by_output = {"resultados": output_dir / "resultados.csv",
                       "resumen": output_dir / "resumen.csv",
+                      "diferencias_pareadas": output_dir / "diferencias_pareadas.csv",
+                      "coste_marginal": output_dir / "coste_marginal.csv",
                       "parametros": output_dir / "parametros.json"}
     write_csv(path_by_output["resultados"], rows)
     write_csv(path_by_output["resumen"], summary_rows)
+    write_csv(path_by_output["diferencias_pareadas"], table_rows_by_name["paired_differences"])
+    write_csv(path_by_output["coste_marginal"], table_rows_by_name["marginal_costs"])
     phase_label = {"calibration": "Calibración", "evaluation": "Evaluación"}[phase]
     for n_vessels in vessel_counts:
         png_path, pdf_path = draw_operating_curve(
@@ -618,6 +769,9 @@ def run_phase(phase: str, seeds, output_dir: Path, *, chosen_margin: float | Non
         "sweep_notes": {f"{point.parameter}={point.value}": describe_sweep_point(point)
                         for point in sweep_points if describe_sweep_point(point)},
         "chosen_margin": chosen_margin,
+        "paired_comparisons": [[format_point(*point_a), format_point(*point_b)]
+                               for point_a, point_b in PAIRED_COMPARISONS],
+        "marginal_cost_segments": [list(segment) for segment in MARGINAL_COST_SEGMENTS],
         "n_bootstrap_resamples": n_resamples,
         "bootstrap_seed": BOOTSTRAP_SEED,
         "scenario_config": {name: str(value) if not isinstance(value, (int, float)) else value
@@ -628,7 +782,7 @@ def run_phase(phase: str, seeds, output_dir: Path, *, chosen_margin: float | Non
     }
     path_by_output["parametros"].write_text(
         json.dumps(parameters, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return path_by_output, summary_rows
+    return path_by_output, table_rows_by_name
 
 
 def run_calibration(seeds, output_dir: Path, chosen_margin_path: Path, *,
@@ -637,37 +791,39 @@ def run_calibration(seeds, output_dir: Path, chosen_margin_path: Path, *,
     """Fase de calibración: curva, regla de elección y fichero del δ elegido.
 
     Devuelve ``path_by_output`` (rutas escritas en ``output_dir``), ``decision``
-    (resultado de la regla) y ``summary_rows``.
+    (resultado de la regla) y ``table_rows_by_name`` (las filas de cada tabla).
     """
     describe_seed_range(seeds)  # se para antes de trabajar si no son consecutivas
-    path_by_output, summary_rows = run_phase(
+    path_by_output, table_rows_by_name = run_phase(
         "calibration", seeds, output_dir, chosen_margin=None, vessel_counts=vessel_counts,
         ais_delays_s=ais_delays_s, n_resamples=n_resamples)
     decision = choose_ambiguity_margin(
-        summary_rows, reference_margin=CORRELATION_CONFIG.ambiguity_margin,
+        table_rows_by_name["summary"], reference_margin=CORRELATION_CONFIG.ambiguity_margin,
         vessel_count=RULE_VESSEL_COUNT, ais_delays_s=RULE_AIS_DELAYS_S)
     write_chosen_margin(chosen_margin_path, decision, seeds, n_resamples=n_resamples)
     return {"path_by_output": path_by_output, "decision": decision,
-            "summary_rows": summary_rows}
+            "table_rows_by_name": table_rows_by_name}
 
 
 def run_evaluation(seeds, output_dir: Path, chosen_margin_path: Path, *,
                    calibration_seeds=CALIBRATION_SEEDS, vessel_counts=VESSEL_COUNTS,
                    ais_delays_s=AIS_DELAYS_S,
-                   n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> dict[str, Path]:
+                   n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> dict:
     """Fase de evaluación: la curva con escenarios nuevos y el δ ya fijado.
 
     Lee el δ de ``chosen_margin_path`` (no lo modifica) y se para si alguna
-    semilla de evaluación es también de calibración. Devuelve las rutas escritas.
+    semilla de evaluación es también de calibración. Devuelve ``path_by_output``,
+    ``chosen_margin`` y ``table_rows_by_name``.
     """
     chosen_margin = load_chosen_margin(chosen_margin_path, calibration_seeds)
     shared_seeds = sorted(set(seeds) & set(calibration_seeds))
     _require(not shared_seeds,
              f"semillas de evaluación que también son de calibración: {shared_seeds[:5]}")
-    path_by_output, _ = run_phase(
+    path_by_output, table_rows_by_name = run_phase(
         "evaluation", seeds, output_dir, chosen_margin=chosen_margin,
         vessel_counts=vessel_counts, ais_delays_s=ais_delays_s, n_resamples=n_resamples)
-    return path_by_output
+    return {"path_by_output": path_by_output, "chosen_margin": chosen_margin,
+            "table_rows_by_name": table_rows_by_name}
 
 
 def print_rule_table(summary_rows: list[dict]) -> None:
@@ -688,6 +844,36 @@ def print_rule_table(summary_rows: list[dict]) -> None:
                       f"{row['dangerous_error_pct']:5.1f}        {row['false_alarm_pct']:5.1f}")
 
 
+def print_paired_differences(difference_rows: list[dict]) -> None:
+    """Imprime las diferencias pareadas con 5 barcos y los retrasos de la regla."""
+    print(f"\nDiferencias pareadas (A − B, puntos de %), {RULE_VESSEL_COUNT} barcos")
+    for row in difference_rows:
+        if row["n_vessels"] == RULE_VESSEL_COUNT and row["ais_delay_s"] in RULE_AIS_DELAYS_S:
+            print(f"  {format_number(row['ais_delay_s']):>2} s  {row['point_a']} − "
+                  f"{row['point_b']}  {row['metric']:<12}  {row['difference_pp']:+5.2f} "
+                  f"[{row['ci_low_pp']:+5.2f}; {row['ci_high_pp']:+5.2f}]"
+                  f"{'  significativa' if row['is_significant'] else ''}")
+
+
+def print_marginal_costs(cost_rows: list[dict]) -> None:
+    """Imprime el coste marginal por tramos con 5 barcos y los retrasos de la regla."""
+    for ais_delay_s in RULE_AIS_DELAYS_S:
+        print(f"\nCoste marginal, {RULE_VESSEL_COUNT} barcos, retraso "
+              f"{format_number(ais_delay_s)} s")
+        print("  tramo δ     sube revisión (pp) [IC]    baja error (pp) [IC]    "
+              "revisiones por punto")
+        for row in cost_rows:
+            if row["n_vessels"] == RULE_VESSEL_COUNT and row["ais_delay_s"] == ais_delay_s:
+                ratio = row["reviews_per_error_point"]
+                print(f"  {row['from_margin']:.1f} → {row['to_margin']:.1f}   "
+                      f"{row['review_increase_pp']:5.1f} [{row['review_increase_ci_low_pp']:5.1f};"
+                      f" {row['review_increase_ci_high_pp']:5.1f}]     "
+                      f"{row['silent_error_decrease_pp']:5.2f} "
+                      f"[{row['silent_error_decrease_ci_low_pp']:5.2f}; "
+                      f"{row['silent_error_decrease_ci_high_pp']:5.2f}]     "
+                      f"{'—' if ratio is None else f'{ratio:6.1f}'}")
+
+
 def main() -> None:
     """Ejecuta la fase pedida con los parámetros del principio del fichero."""
     argument_parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -697,14 +883,22 @@ def main() -> None:
     output_dir = OUTPUT_DIR_BY_PHASE[arguments.phase]
     if arguments.phase == "calibration":
         result = run_calibration(CALIBRATION_SEEDS, output_dir, CHOSEN_MARGIN_PATH)
-        print_rule_table(result["summary_rows"])
+    else:
+        result = run_evaluation(EVALUATION_SEEDS, output_dir, CHOSEN_MARGIN_PATH)
+    table_rows_by_name = result["table_rows_by_name"]
+    print_rule_table(table_rows_by_name["summary"])
+    print_paired_differences(table_rows_by_name["paired_differences"])
+    print_marginal_costs(table_rows_by_name["marginal_costs"])
+    path_by_output = result["path_by_output"]
+    if arguments.phase == "calibration":
         decision = result["decision"]
         print(f"\nδ elegido: {format_number(decision['chosen_margin'])} "
               f"(se mantiene δ = 1: {decision['reference_kept']}; candidatos que mejoran: "
               f"{decision['improving_candidates']})")
-        path_by_output = result["path_by_output"] | {"delta_elegido": CHOSEN_MARGIN_PATH}
+        path_by_output = path_by_output | {"delta_elegido": CHOSEN_MARGIN_PATH}
     else:
-        path_by_output = run_evaluation(EVALUATION_SEEDS, output_dir, CHOSEN_MARGIN_PATH)
+        print(f"\nδ fijado en la calibración: {format_number(result['chosen_margin'])} "
+              f"(leído de {CHOSEN_MARGIN_PATH})")
     for path in path_by_output.values():
         print(f"Escrito: {path}")
 

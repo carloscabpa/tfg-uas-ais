@@ -223,6 +223,97 @@ def test_summarize_separa_grupos_y_anota_los_puntos():
     assert all("entre 2,5 y 2,75" in row["note"] for row in summary_rows)
 
 
+# --- Diferencias pareadas y coste marginal ----------------------------------------------------
+
+
+def make_point_rows(parameter, value, counts_by_seed):
+    """Filas de un punto en varios escenarios: ``counts_by_seed`` da, por semilla,
+    (detecciones, a revisión, error peligroso)."""
+    return [make_scenario_row(seed, parameter, value, n_detections,
+                              ambiguous_right=review, compatible_wrong=dangerous,
+                              compatible_right=n_detections - review - dangerous)
+            for seed, (n_detections, review, dangerous) in counts_by_seed.items()]
+
+
+def test_compute_paired_difference_a_mano():
+    """Diferencia A − B en puntos de %, con cociente de sumas en cada brazo."""
+    rows = (make_point_rows("borderline_pair_cost", 2.0,
+                            {1: (4, 2, 0), 2: (6, 3, 1), 3: (10, 5, 0)})
+            + make_point_rows("borderline_pair_cost", 2.5,
+                              {1: (4, 1, 1), 2: (6, 2, 1), 3: (10, 4, 1)}))
+    [review_row, silent_row] = operating_curve.compute_paired_differences(
+        rows, ((("borderline_pair_cost", 2.0), ("borderline_pair_cost", 2.5)),),
+        n_resamples=200)
+    assert review_row["metric"] == "review"
+    assert review_row["point_a"] == "borderline_pair_cost=2"
+    assert review_row["point_b"] == "borderline_pair_cost=2,5"
+    assert review_row["value_a_pct"] == pytest.approx(100 * 10 / 20)
+    assert review_row["value_b_pct"] == pytest.approx(100 * 7 / 20)
+    assert review_row["difference_pp"] == pytest.approx(100 * 3 / 20)
+    assert silent_row["difference_pp"] == pytest.approx(100 * (1 - 3) / 20)
+    for row in (review_row, silent_row):
+        assert row["ci_low_pp"] <= row["difference_pp"] <= row["ci_high_pp"]
+
+
+def test_compute_paired_difference_brazos_iguales_da_intervalo_cero():
+    """Pareada de verdad: si los dos brazos tienen los mismos recuentos en cada
+    escenario, cada remuestreo da diferencia 0 y el intervalo es exactamente [0; 0]
+    (sin emparejar, los remuestreos de cada brazo serían distintos y no lo sería)."""
+    counts_by_seed = {1: (4, 2, 0), 2: (6, 1, 1), 3: (10, 7, 2), 4: (3, 0, 0)}
+    rows = (make_point_rows("borderline_pair_cost", 2.0, counts_by_seed)
+            + make_point_rows("borderline_pair_cost", 2.5, counts_by_seed))
+    for row in operating_curve.compute_paired_differences(
+            rows, ((("borderline_pair_cost", 2.0), ("borderline_pair_cost", 2.5)),),
+            n_resamples=200):
+        assert row["ci_low_pp"] == row["ci_high_pp"] == 0.0
+        assert row["is_significant"] is False
+
+
+def test_marginal_cost_segments_cubren_la_rejilla_en_tramos_de_0_5():
+    segments = operating_curve.MARGINAL_COST_SEGMENTS
+    assert segments[0][0] == 0.0 and segments[-1][1] == 3.0
+    for (_, previous_end), (start, end) in zip(segments, segments[1:]):
+        assert start == previous_end
+    for start, end in segments:
+        assert end - start == 0.5
+        assert start in operating_curve.AMBIGUITY_MARGINS
+        assert end in operating_curve.AMBIGUITY_MARGINS
+
+
+def test_compute_marginal_costs_a_mano():
+    """Tramo 0 → 0,5: la revisión sube 30 puntos y el error baja 10: 3 revisiones
+    por punto de error quitado."""
+    rows = (make_point_rows("ambiguity_margin", 0.0, {1: (10, 1, 2), 2: (10, 1, 2)})
+            + make_point_rows("ambiguity_margin", 0.5, {1: (10, 4, 1), 2: (10, 4, 1)}))
+    [cost_row] = operating_curve.compute_marginal_costs(rows, ((0.0, 0.5),), n_resamples=200)
+    assert cost_row["from_margin"] == 0.0 and cost_row["to_margin"] == 0.5
+    assert cost_row["review_from_pct"] == pytest.approx(10.0)
+    assert cost_row["review_to_pct"] == pytest.approx(40.0)
+    assert cost_row["silent_error_from_pct"] == pytest.approx(20.0)
+    assert cost_row["silent_error_to_pct"] == pytest.approx(10.0)
+    assert cost_row["review_increase_pp"] == pytest.approx(30.0)
+    assert cost_row["silent_error_decrease_pp"] == pytest.approx(10.0)
+    assert cost_row["reviews_per_error_point"] == pytest.approx(3.0)
+
+
+def test_compute_marginal_costs_sin_bajada_de_error_no_da_cociente():
+    """Frontera: si el error no baja (bajada 0), no hay coste por punto (None)."""
+    rows = (make_point_rows("ambiguity_margin", 2.5, {1: (10, 5, 1), 2: (10, 5, 1)})
+            + make_point_rows("ambiguity_margin", 3.0, {1: (10, 6, 1), 2: (10, 6, 1)}))
+    [cost_row] = operating_curve.compute_marginal_costs(rows, ((2.5, 3.0),), n_resamples=200)
+    assert cost_row["silent_error_decrease_pp"] == 0.0
+    assert cost_row["reviews_per_error_point"] is None
+
+
+def test_compute_marginal_costs_bajada_minima_si_da_cociente():
+    """Justo después de la frontera: con una bajada mínima ya hay cociente."""
+    rows = (make_point_rows("ambiguity_margin", 2.5, {1: (100, 5, 1), 2: (100, 5, 0)})
+            + make_point_rows("ambiguity_margin", 3.0, {1: (100, 6, 0), 2: (100, 6, 0)}))
+    [cost_row] = operating_curve.compute_marginal_costs(rows, ((2.5, 3.0),), n_resamples=200)
+    assert cost_row["silent_error_decrease_pp"] == pytest.approx(0.5)
+    assert cost_row["reviews_per_error_point"] == pytest.approx(1.0 / 0.5)
+
+
 # --- Regla de elección de δ -----------------------------------------------------------------
 
 
@@ -451,9 +542,14 @@ def test_run_evaluation_pequena(tmp_path):
     chosen_margin_path = tmp_path / "delta_elegido.json"
     operating_curve.write_chosen_margin(chosen_margin_path, make_decision(), calibration_seeds)
     before = chosen_margin_path.read_text(encoding="utf-8")
-    path_by_output = operating_curve.run_evaluation(
+    result = operating_curve.run_evaluation(
         tuple(range(200_000, 200_003)), tmp_path / "evaluacion", chosen_margin_path,
         calibration_seeds=calibration_seeds, **SMALL_RUN)
+    assert result["chosen_margin"] == 1.0
+    path_by_output = result["path_by_output"]
     for path in path_by_output.values():
         assert path.exists()
     assert chosen_margin_path.read_text(encoding="utf-8") == before  # la evaluación no lo toca
+    # 1 densidad × 2 retrasos × (1 comparación × 2 métricas) y × 6 tramos.
+    assert len(read_csv_rows(path_by_output["diferencias_pareadas"])) == 2 * 2
+    assert len(read_csv_rows(path_by_output["coste_marginal"])) == 2 * 6
