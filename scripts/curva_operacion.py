@@ -10,8 +10,8 @@ o un valor puesto a ojo?
 Diseño:
 
 - Se barren los tres umbrales de la correlación, **uno cada vez** y con los
-  otros dos en sus valores actuales (k_gate = 3, k_borde = 2,5, δ = 1):
-  δ (``ambiguity_margin``) de 0 a 3 en pasos de 0,25; k_borde
+  otros dos en sus valores actuales (k_gate = 3, k_border = 2,5, δ = 1):
+  δ (``ambiguity_margin``) de 0 a 3 en pasos de 0,25; k_border
   (``borderline_pair_cost``) en {2; 2,5; 3}; k_gate (``max_pair_cost``) en
   {2,75; 3; 3,5}. Además, el punto «sin ambigüedad»: con la configuración de
   referencia, las ambiguas se cuentan como compatibles (nadie revisa nada).
@@ -36,7 +36,7 @@ de todos los escenarios del grupo), con los grupos del operador de
 
 - **a revisión** = ambigua correcta + ambigua incorrecta;
 - **error sin aviso** = error peligroso + falsa alarma, y cada parte por
-  separado (δ y k_borde solo mueven el error peligroso; la falsa alarma solo
+  separado (δ y k_border solo mueven el error peligroso; la falsa alarma solo
   cambia con k_gate).
 
 Intervalos: bootstrap por escenario (percentiles 2,5 y 97,5), con los mismos
@@ -109,13 +109,13 @@ EVALUATION_SEEDS = tuple(range(200_000, 200_500))
 # alternativa dentro de la barrera cuesta como mucho k_gate = 3 y la pareja
 # cuesta 0 o más, así que su diferencia nunca pasa de 3.
 AMBIGUITY_MARGINS = tuple(0.25 * step for step in range(13))
-# k_borde: 2 marca como dudosas unas 12 de cada 100 parejas correctas (si el
+# k_border: 2 marca como dudosas unas 12 de cada 100 parejas correctas (si el
 # error de posición es normal), 2,5 (el actual) unas 3 y 3 ninguna (criterio
 # apagado, porque coincide con la barrera).
 BORDERLINE_PAIR_COSTS = (2.0, 2.5, 3.0)
 # k_gate: con error normal se pierden unas 3 de cada 100 parejas correctas con
 # 2,75, 1 de cada 100 con 3 (el actual) y 2 de cada 1.000 con 3,5. No se baja
-# a 2,5 porque coincidiría con k_borde y apagaría a la vez el criterio del borde.
+# a 2,5 porque coincidiría con k_border y apagaría a la vez el criterio del borde.
 MAX_PAIR_COSTS = (2.75, 3.0, 3.5)
 
 # Regla de elección de δ (decisión del autor, 14/12): densidad y retrasos en los
@@ -145,7 +145,7 @@ CHOSEN_MARGIN_PATH = Path("configs/delta_elegido.json")
 # El resto de parámetros, por defecto (los mismos que el experimento 1).
 SCENARIO_CONFIG = ScenarioConfig()
 AIS_CONFIG = AISConfig()
-CORRELATION_CONFIG = CorrelationConfig()  # la referencia: k_gate 3, k_borde 2,5, δ 1
+CORRELATION_CONFIG = CorrelationConfig()  # la referencia: k_gate 3, k_border 2,5, δ 1
 
 # Símbolo de cada parámetro en la memoria, para las etiquetas de las salidas
 # (CSV, parametros.json y figuras). En el código siguen los nombres de los campos
@@ -229,10 +229,10 @@ class SweepPoint:
 
 
 def build_sweep_points(reference_config: CorrelationConfig) -> list[SweepPoint]:
-    """Todos los puntos del barrido: δ, después k_borde y después k_gate.
+    """Todos los puntos del barrido: δ, después k_border y después k_gate.
 
     Cada punto cambia un solo parámetro de ``reference_config``. Los puntos que
-    coinciden con la referencia (δ = 1, k_borde = 2,5, k_gate = 3) se repiten en
+    coinciden con la referencia (δ = 1, k_border = 2,5, k_gate = 3) se repiten en
     cada familia para que cada curva esté completa.
     """
     values_by_parameter = {"ambiguity_margin": AMBIGUITY_MARGINS,

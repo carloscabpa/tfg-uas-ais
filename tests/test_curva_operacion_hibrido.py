@@ -321,6 +321,67 @@ def test_compute_marginal_costs_por_sitio_a_mano():
     assert len(cost_rows) == len(experiment2.SITE_LABELS)
 
 
+def test_compute_paired_differences_k_border_por_sitio_a_mano():
+    """Mar del Norte: con k_border = 2 va a revisión el 30 % y con 2,5 el 20 % (+10
+    puntos); el error sin aviso baja del 20 % al 10 % (−10 puntos). En el lago, con
+    k_border = 2 va a revisión el 90 %: si se mezclaran los sitios, el mar no daría 30 %."""
+    counts_by_image_id_by_point = {
+        ("borderline_pair_cost", 2.0): {
+            image_id: (make_counts(10, review=3, compatible_wrong=1)
+                       if SITE_BY_IMAGE_ID[image_id] == experiment2.NORTH_SEA_SITE
+                       else make_counts(10, review=9, compatible_wrong=1))
+            for image_id in SITE_BY_IMAGE_ID},
+        ("borderline_pair_cost", 2.5): {image_id: make_counts(10, review=2, compatible_wrong=2)
+                                        for image_id in SITE_BY_IMAGE_ID},
+    }
+    difference_rows = hybrid_curve.compute_paired_differences(
+        make_summed_counts(counts_by_image_id_by_point), SITE_BY_IMAGE_ID, [1, 2, 3, 4],
+        detectors=("perfecto",), ais_delays_s=(0.0,), n_resamples=N_RESAMPLES)
+    # 3 sitios × 1 comparación × 2 métricas (revisión y error sin aviso).
+    assert len(difference_rows) == 3 * 1 * 2
+    row_by_site_and_metric = {(row["site"], row["metric"]): row for row in difference_rows}
+    review_row = row_by_site_and_metric[(experiment2.NORTH_SEA_SITE, "review")]
+    assert (review_row["point_a"], review_row["point_b"]) == ("k_border=2", "k_border=2,5")
+    assert review_row["value_a_pct"] == pytest.approx(30.0)
+    assert review_row["value_b_pct"] == pytest.approx(20.0)
+    assert review_row["difference_pp"] == pytest.approx(10.0)
+    silent_error_row = row_by_site_and_metric[(experiment2.NORTH_SEA_SITE, "silent_error")]
+    assert silent_error_row["difference_pp"] == pytest.approx(-10.0)
+    lake_review_row = row_by_site_and_metric[(experiment2.LAKE_CONSTANCE_SITE, "review")]
+    assert lake_review_row["value_a_pct"] == pytest.approx(90.0)
+    assert review_row["detector"] == "perfecto"
+    assert review_row["ais_delay_s"] == 0.0
+
+
+def test_read_counts_csv_devuelve_lo_que_escribe_write_counts_csv(tmp_path):
+    """Ida y vuelta: mismos recuentos, mismos sitios y las imágenes en el orden en que
+    se escribieron (el bootstrap remuestrea por posición, así que el orden importa)."""
+    summed_counts_by_key = make_summed_counts({
+        ("borderline_pair_cost", 2.0): {3: make_counts(4, review=1), 1: make_counts(7)},
+        (operating_curve.NO_AMBIGUITY, None): {3: make_counts(4), 1: make_counts(7, review=2)},
+    })
+    site_by_image_id = {3: experiment2.LAKE_CONSTANCE_SITE, 1: experiment2.NORTH_SEA_SITE}
+    counts_path = tmp_path / "recuentos_por_imagen.csv"
+    hybrid_curve.write_counts_csv(counts_path, summed_counts_by_key, site_by_image_id)
+    read_counts_by_key, read_site_by_image_id, read_image_ids = hybrid_curve.read_counts_csv(
+        counts_path)
+    assert read_counts_by_key == summed_counts_by_key
+    assert read_site_by_image_id == site_by_image_id
+    assert read_image_ids == [3, 1]
+
+
+def test_read_counts_csv_se_para_con_filas_repetidas(tmp_path):
+    """Una fila repetida (p. ej., dos ficheros pegados) sumaría mal: se para."""
+    summed_counts_by_key = make_summed_counts(
+        {("borderline_pair_cost", 2.0): {1: make_counts(4, review=1)}})
+    counts_path = tmp_path / "recuentos_por_imagen.csv"
+    hybrid_curve.write_counts_csv(counts_path, summed_counts_by_key, SITE_BY_IMAGE_ID)
+    lines = counts_path.read_text(encoding="utf-8").splitlines()
+    counts_path.write_text("\n".join(lines + lines[1:]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="fila repetida"):
+        hybrid_curve.read_counts_csv(counts_path)
+
+
 # --- Ejecución completa, pequeña ------------------------------------------------------------
 
 
@@ -347,6 +408,14 @@ def test_run_hybrid_curve_pequena(tmp_path):
     # 3 sitios (mar, lago y total) × 2 detectores × 2 retrasos × 20 puntos y × 6 tramos.
     assert len(read_csv_rows(result["path_by_output"]["resumen"])) == 3 * 2 * 2 * 20
     assert len(read_csv_rows(result["path_by_output"]["coste_marginal"])) == 3 * 2 * 2 * 6
+    # 3 sitios × 2 detectores × 2 retrasos × 1 comparación × 2 métricas.
+    assert len(read_csv_rows(result["path_by_output"]["diferencias_pareadas"])) == 3 * 2 * 2 * 2
+    # La tabla que sale de los recuentos guardados es la misma que la de la ejecución.
+    from_counts_path = tmp_path / "diferencias_desde_recuentos.csv"
+    hybrid_curve.write_paired_differences_from_counts(
+        result["path_by_output"]["recuentos"], from_counts_path, n_resamples=N_RESAMPLES)
+    assert from_counts_path.read_text(encoding="utf-8") == (
+        result["path_by_output"]["diferencias_pareadas"].read_text(encoding="utf-8"))
     assert set(OUTCOME_GROUPS) <= set(read_csv_rows(result["path_by_output"]["recuentos"])[0])
     # Etiquetas con los símbolos de la memoria (k_border, no k_borde).
     for path in result["path_by_output"].values():

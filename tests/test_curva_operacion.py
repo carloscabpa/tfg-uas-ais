@@ -47,7 +47,7 @@ def test_semillas_de_calibracion_y_evaluacion_no_se_solapan():
 
 
 def test_build_sweep_points_valores_del_barrido():
-    """δ de 0 a 3 en pasos de 0,25; k_borde {2; 2,5; 3}; k_gate {2,75; 3; 3,5}."""
+    """δ de 0 a 3 en pasos de 0,25; k_border {2; 2,5; 3}; k_gate {2,75; 3; 3,5}."""
     sweep_points = operating_curve.build_sweep_points(REFERENCE_CONFIG)
     values_by_parameter = {}
     for point in sweep_points:
@@ -73,7 +73,7 @@ def test_describe_sweep_point_borde_estrecho_con_k_gate_2_75():
     assert "entre 2,5 y 2,75" in note
 
 
-def test_describe_sweep_point_borde_apagado_con_k_borde_igual_a_k_gate():
+def test_describe_sweep_point_borde_apagado_con_k_border_igual_a_k_gate():
     point = operating_curve.SweepPoint(
         "borderline_pair_cost", 3.0, replace(REFERENCE_CONFIG, borderline_pair_cost=3.0))
     note = operating_curve.describe_sweep_point(point)
@@ -186,7 +186,7 @@ def test_run_scenario_delta_solo_mueve_parejas_entre_compatible_y_ambigua():
 
 
 def test_run_scenario_los_puntos_iguales_a_la_referencia_dan_lo_mismo():
-    """δ = 1, k_borde = 2,5 y k_gate = 3 son la misma configuración: mismos recuentos."""
+    """δ = 1, k_border = 2,5 y k_gate = 3 son la misma configuración: mismos recuentos."""
     for row_by_point in run_points_by_scenario(20, 0.0, range(100_000, 100_005)).values():
         reference_row = row_by_point[("ambiguity_margin", 1.0)]
         for key in (("borderline_pair_cost", 2.5), ("max_pair_cost", 3.0)):

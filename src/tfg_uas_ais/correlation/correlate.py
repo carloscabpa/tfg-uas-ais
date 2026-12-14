@@ -81,7 +81,7 @@ class CorrelationConfig:
       alternativas estrictamente más baratas que la pareja: ese caso (CP-18) es
       el error peligroso y se marca siempre. La comparativa «sin ambigüedad» se
       hace en la evaluación, contando «ambigua» como «compatible».
-    - ``borderline_pair_cost`` (k_borde): una pareja con
+    - ``borderline_pair_cost`` (k_border): una pareja con
       ``c₁ > borderline_pair_cost`` está cerca de la barrera y es ambigua. Con
       ``borderline_pair_cost = max_pair_cost`` este criterio queda desactivado.
     - ``fixed_scale_m``: modo de **umbral fijo**, para la comparativa del

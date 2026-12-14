@@ -11,7 +11,7 @@ un detector real? Aquí no se elige nada: δ se lee de ``configs/delta_elegido.j
 Diseño (decisión del autor, 14/12):
 
 - Mismo barrido que en el simulador (``curva_operacion.build_sweep_points``): δ de
-  0 a 3 en pasos de 0,25, k_borde {2; 2,5; 3}, k_gate {2,75; 3; 3,5}, uno cada
+  0 a 3 en pasos de 0,25, k_border {2; 2,5; 3}, k_gate {2,75; 3; 3,5}, uno cada
   vez, más el punto «sin ambigüedad».
 - Todo lo demás, como el experimento 2 (``experimento2_hibrido.py``, que no se
   modifica: se reutilizan sus funciones): las 931 imágenes, los barcos con el
@@ -30,15 +30,19 @@ Diseño (decisión del autor, 14/12):
   (error peligroso, falsa alarma y falsos positivos del detector que el operador
   da por buenos). Intervalos bootstrap por imagen (las detecciones de una foto
   comparten telemetría), con los mismos remuestreos para todos los puntos.
-- Coste marginal por tramos de δ, como en el simulador.
+- Coste marginal por tramos de δ y diferencia pareada k_border 2 − 2,5, como en el
+  simulador.
 
 Salidas (en ``runs/curva_operacion/hibrido/``, no versionada):
 ``recuentos_por_imagen.csv`` (sumados entre semillas, una fila por imagen,
-detector, retraso y punto), ``resumen.csv``, ``coste_marginal.csv`` y
-``parametros.json``.
+detector, retraso y punto), ``resumen.csv``, ``coste_marginal.csv``,
+``diferencias_pareadas.csv`` y ``parametros.json``.
 
 Uso (desde la raíz del repo):
 uv run --no-sync python scripts/curva_operacion_hibrido.py [--n-seeds 50] [--output-dir ...]
+uv run --no-sync python scripts/curva_operacion_hibrido.py --from-counts
+  (solo ``diferencias_pareadas.csv``, a partir del ``recuentos_por_imagen.csv`` que
+  haya en ``--output-dir``, sin repetir el barrido)
 """
 
 import argparse
@@ -104,6 +108,7 @@ SUMMARY_METRICS = tuple(NUMERATOR_COLUMNS_BY_METRIC)
 # que los del resumen y los del coste marginal no coincidan.
 SUMMARY_TABLE_CODE = 2
 MARGINAL_COST_TABLE_CODE = 3
+PAIRED_DIFFERENCE_TABLE_CODE = 4
 
 
 def _require(condition: bool, error_message: str) -> None:
@@ -179,7 +184,7 @@ def run_image_seed_sweep(
                                            experiment2.AIS_CONFIG)
         for detector in detectors:
             detections = prepared.georeferenced_frame_by_detector[detector].detections
-            # Los puntos que coinciden con la referencia (δ = 1, k_borde = 2,5,
+            # Los puntos que coinciden con la referencia (δ = 1, k_border = 2,5,
             # k_gate = 3) son la misma configuración: se correlaciona una vez.
             results_by_config: dict[CorrelationConfig, list] = {}
 
@@ -356,6 +361,51 @@ def compute_marginal_costs(summed_counts_by_key: dict, site_by_image_id: dict[in
     return cost_rows
 
 
+def compute_paired_differences(summed_counts_by_key: dict, site_by_image_id: dict[int, str],
+                               image_ids: list[int], *, detectors, ais_delays_s,
+                               comparisons=operating_curve.PAIRED_COMPARISONS,
+                               n_resamples: int = operating_curve.N_BOOTSTRAP_RESAMPLES
+                               ) -> list[dict]:
+    """Diferencia pareada A − B (en puntos de %) de la revisión y del error sin aviso
+    entre dos puntos del barrido, por sitio, detector y retraso, con su intervalo
+    bootstrap pareado por imagen (``experimento2_hibrido.summarize_difference``).
+
+    Las comparaciones son las del simulador (``curva_operacion.PAIRED_COMPARISONS``:
+    k_border = 2 frente a 2,5). Como las dos configuraciones se corrieron con las
+    mismas semillas e imágenes, se comparan imagen a imagen.
+    """
+    difference_rows = []
+    for site in experiment2.SITE_LABELS:
+        site_image_ids = experiment2.select_site_image_ids(image_ids, site_by_image_id, site)
+        for detector in detectors:
+            for ais_delay_s in ais_delays_s:
+                for point_a, point_b in comparisons:
+                    for metric in operating_curve.PAIRED_METRICS:
+                        difference = experiment2.summarize_difference(
+                            *collect_metric_counts(summed_counts_by_key,
+                                                   (detector, ais_delay_s, *point_a),
+                                                   site_image_ids, metric),
+                            *collect_metric_counts(summed_counts_by_key,
+                                                   (detector, ais_delay_s, *point_b),
+                                                   site_image_ids, metric),
+                            n_resamples=n_resamples,
+                            rng=make_bootstrap_rng(PAIRED_DIFFERENCE_TABLE_CODE, site,
+                                                   detector, ais_delay_s, metric))
+                        difference_rows.append({
+                            "site": site, "detector": detector, "ais_delay_s": ais_delay_s,
+                            "point_a": operating_curve.format_point(*point_a),
+                            "point_b": operating_curve.format_point(*point_b),
+                            "metric": metric,
+                            "value_a_pct": difference["value_a_pct"],
+                            "value_b_pct": difference["value_b_pct"],
+                            "difference_pp": difference["difference_pp"],
+                            "ci_low_pp": difference["ci_low_pp"],
+                            "ci_high_pp": difference["ci_high_pp"],
+                            "is_significant": difference["is_significant"],
+                        })
+    return difference_rows
+
+
 # --- Ejecución -------------------------------------------------------------------------------
 
 
@@ -370,6 +420,45 @@ def write_counts_csv(path: Path, summed_counts_by_key: dict,
                 in summed_counts_by_key.items():
             csv_writer.writerow([image_id, site_by_image_id[image_id], detector, ais_delay_s,
                                  parameter, value] + [counts[column] for column in COUNT_COLUMNS])
+
+
+def read_counts_csv(path: Path) -> tuple[dict, dict[int, str], list[int]]:
+    """Lee lo que escribe ``write_counts_csv``: los recuentos por (detector, retraso,
+    parámetro, valor, imagen), el sitio de cada imagen y las imágenes en el orden en
+    que aparecen (el de la ejecución; el bootstrap remuestrea por posición).
+
+    Sirve para recalcular tablas sin repetir el barrido. El punto «sin ambigüedad»
+    no tiene valor (se escribe vacío y se lee como None).
+    """
+    summed_counts_by_key: dict[tuple, dict[str, int]] = {}
+    site_by_image_id: dict[int, str] = {}
+    with open(path, newline="", encoding="utf-8") as csv_file:
+        for row in csv.DictReader(csv_file):
+            image_id = int(row["image_id"])
+            site_by_image_id.setdefault(image_id, row["site"])
+            value = (None if row["parameter"] == operating_curve.NO_AMBIGUITY
+                     else float(row["value"]))
+            key = (row["detector"], float(row["ais_delay_s"]), row["parameter"], value,
+                   image_id)
+            _require(key not in summed_counts_by_key, f"fila repetida en {path}: {key}")
+            summed_counts_by_key[key] = {column: int(row[column]) for column in COUNT_COLUMNS}
+    # Los diccionarios de Python guardan el orden de inserción: el de la primera fila
+    # de cada imagen.
+    return summed_counts_by_key, site_by_image_id, list(site_by_image_id)
+
+
+def write_paired_differences_from_counts(
+        counts_path: Path, output_path: Path, *, detectors=DETECTORS,
+        ais_delays_s=AIS_DELAYS_S,
+        n_resamples: int = operating_curve.N_BOOTSTRAP_RESAMPLES) -> list[dict]:
+    """Calcula ``diferencias_pareadas.csv`` a partir de los recuentos guardados, sin
+    repetir el barrido (decisión del autor, 14/12), y la escribe en ``output_path``."""
+    summed_counts_by_key, site_by_image_id, image_ids = read_counts_csv(counts_path)
+    difference_rows = compute_paired_differences(
+        summed_counts_by_key, site_by_image_id, image_ids, detectors=detectors,
+        ais_delays_s=ais_delays_s, n_resamples=n_resamples)
+    operating_curve.write_csv(output_path, difference_rows)
+    return difference_rows
 
 
 def run_hybrid_curve(coco: dict, predictions_by_image_id_by_detector: dict[str, dict],
@@ -406,16 +495,21 @@ def run_hybrid_curve(coco: dict, predictions_by_image_id_by_detector: dict[str, 
     marginal_cost_rows = compute_marginal_costs(
         summed_counts_by_key, site_by_image_id, image_ids, detectors=detectors,
         ais_delays_s=ais_delays_s, n_resamples=n_resamples)
+    paired_difference_rows = compute_paired_differences(
+        summed_counts_by_key, site_by_image_id, image_ids, detectors=detectors,
+        ais_delays_s=ais_delays_s, n_resamples=n_resamples)
     summary_end_s = time.perf_counter()
 
     output_dir.mkdir(parents=True, exist_ok=True)
     path_by_output = {"recuentos": output_dir / "recuentos_por_imagen.csv",
                       "resumen": output_dir / "resumen.csv",
                       "coste_marginal": output_dir / "coste_marginal.csv",
+                      "diferencias_pareadas": output_dir / "diferencias_pareadas.csv",
                       "parametros": output_dir / "parametros.json"}
     write_counts_csv(path_by_output["recuentos"], summed_counts_by_key, site_by_image_id)
     operating_curve.write_csv(path_by_output["resumen"], summary_rows)
     operating_curve.write_csv(path_by_output["coste_marginal"], marginal_cost_rows)
+    operating_curve.write_csv(path_by_output["diferencias_pareadas"], paired_difference_rows)
     n_image_seeds = len(prepared_images) * len(seeds)
     timing_s = {
         "preparation": preparation_end_s - start_s,
@@ -441,6 +535,9 @@ def run_hybrid_curve(coco: dict, predictions_by_image_id_by_detector: dict[str, 
         "symbol_by_parameter": operating_curve.SYMBOL_BY_PARAMETER,
         "marginal_cost_segments": [list(segment)
                                    for segment in operating_curve.MARGINAL_COST_SEGMENTS],
+        "paired_comparisons": [[operating_curve.format_point(*point_a),
+                                operating_curve.format_point(*point_b)]
+                               for point_a, point_b in operating_curve.PAIRED_COMPARISONS],
         "n_bootstrap_resamples": n_resamples,
         "bootstrap_seed": operating_curve.BOOTSTRAP_SEED,
         "timing_s": timing_s,
@@ -498,7 +595,23 @@ def main() -> None:
     argument_parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     argument_parser.add_argument("--n-seeds", type=int, default=len(SEEDS))
     argument_parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    argument_parser.add_argument(
+        "--from-counts", action="store_true",
+        help="solo diferencias_pareadas.csv, desde los recuentos guardados")
     arguments = argument_parser.parse_args()
+
+    if arguments.from_counts:
+        output_path = arguments.output_dir / "diferencias_pareadas.csv"
+        difference_rows = write_paired_differences_from_counts(
+            arguments.output_dir / "recuentos_por_imagen.csv", output_path)
+        for row in difference_rows:
+            print(f"{row['site']:>15} {row['detector']:>15} {row['ais_delay_s']:4.0f} s  "
+                  f"{row['point_a']} − {row['point_b']}  {row['metric']:>12}: "
+                  f"{format_cell(row['value_a_pct'])} − {format_cell(row['value_b_pct'])} = "
+                  f"{format_cell(row['difference_pp'])} pp "
+                  f"[{format_cell(row['ci_low_pp'])}; {format_cell(row['ci_high_pp'])}]")
+        print(f"Escrito: {output_path}")
+        return
 
     predictions_by_image_id_by_detector = {
         detector_name: load_stored_predictions(predictions_path)
