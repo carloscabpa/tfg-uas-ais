@@ -118,13 +118,14 @@ SITE_PHRASE = {experiment2.NORTH_SEA_SITE: "mar del Norte",
 # Nombre de cada detector en las figuras de la memoria (decisión del autor, 14/12).
 DETECTOR_LABEL = {"perfecto": "perfecto", "yolo": "YOLO", "sahi": "SAHI (NMS)",
                   "sahi_greedynmm": "SAHI (GREEDYNMM)"}
-# Color de cada detector en las curvas: los de las figuras del experimento 2, con
-# un marcador distinto porque los dos son azules (el validador de paletas da
-# por buena la pareja también para el daltonismo).
-DETECTOR_CURVE_STYLE = {"perfecto": {"color": experiment2.DETECTOR_COLOR["perfecto"],
-                                     "marker": "o"},
-                        "sahi_greedynmm": {"color": experiment2.DETECTOR_COLOR["sahi_greedynmm"],
-                                           "marker": "s"}}
+# Color y marcador de cada detector en la curva sencilla del híbrido (decisión del
+# autor, 14/12). En las demás curvas, azul con círculos es «AIS de hace 0 s» y
+# naranja con cuadrados «AIS de hace 30 s», así que los detectores no los usan:
+# gris oscuro con rombos para el perfecto y el morado de Okabe-Ito con triángulos
+# para SAHI (GREEDYNMM). En escala de grises, el gris es mucho más oscuro que el
+# morado, y además cada uno tiene su propio marcador.
+DETECTOR_CURVE_STYLE = {"perfecto": {"color": "#4D4D4D", "marker": "D"},
+                        "sahi_greedynmm": {"color": "#CC79A7", "marker": "^"}}
 PNG_DPI = operating_curve.PNG_DPI
 # Altura máxima del eje de la figura a: las barras de S2 (≈ 18 %) aplastarían a
 # las demás, que están en torno al 1 %; se cortan y llevan su número encima.

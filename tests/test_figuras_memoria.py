@@ -388,6 +388,21 @@ def test_detector_label_son_los_nombres_de_la_memoria():
                                              "sahi_greedynmm": "SAHI (GREEDYNMM)"}
 
 
+def test_detector_curve_style_no_repite_los_estilos_de_los_retrasos():
+    """En las curvas, azul con círculos es «AIS de hace 0 s» y naranja con cuadrados
+    «AIS de hace 30 s»: los detectores no pueden usar esos colores ni esos marcadores,
+    ni ninguna pareja color-marcador de las figuras completas (15 y 45 s)."""
+    style_by_detector = memory_figures.DETECTOR_CURVE_STYLE
+    assert style_by_detector == {"perfecto": {"color": "#4D4D4D", "marker": "D"},
+                                 "sahi_greedynmm": {"color": "#CC79A7", "marker": "^"}}
+    main_delay_styles = [memory_figures.DELAY_STYLE[ais_delay_s]
+                         for ais_delay_s in memory_figures.CURVE_DELAYS_S]
+    for style in style_by_detector.values():
+        assert style["color"] not in {delay_style["color"] for delay_style in main_delay_styles}
+        assert style["marker"] not in {delay_style["marker"] for delay_style in main_delay_styles}
+        assert style not in memory_figures.DELAY_STYLE.values()
+
+
 def test_row_matches_compara_numeros_como_numeros():
     """«1» y «1.0» son el mismo δ; un CSV podría escribir cualquiera de los dos."""
     assert memory_figures.row_matches({"value": "1", "ais_delay_s": "30"},
