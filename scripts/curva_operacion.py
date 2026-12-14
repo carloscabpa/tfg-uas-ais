@@ -466,6 +466,20 @@ def compute_paired_differences(rows: list[dict], comparisons=PAIRED_COMPARISONS,
     return difference_rows
 
 
+def compute_reviews_per_error_point(review_increase_pp: float | None,
+                                    silent_error_decrease_pp: float | None) -> float | None:
+    """Revisiones de más por cada punto de error sin aviso quitado: subida / bajada.
+
+    None si falta algún dato o si el error no baja (bajada 0 o negativa): entonces
+    no se compra nada con la revisión de más y el cociente no tiene sentido.
+    """
+    if review_increase_pp is None or silent_error_decrease_pp is None:
+        return None
+    if silent_error_decrease_pp <= 0:
+        return None
+    return review_increase_pp / silent_error_decrease_pp
+
+
 def compute_marginal_costs(rows: list[dict], segments=MARGINAL_COST_SEGMENTS, *,
                            n_resamples: int = N_BOOTSTRAP_RESAMPLES) -> list[dict]:
     """Coste marginal de cada tramo de δ: cuántas revisiones más cuesta cada punto
@@ -507,8 +521,8 @@ def compute_marginal_costs(rows: list[dict], segments=MARGINAL_COST_SEGMENTS, *,
                 "silent_error_decrease_pp": decrease_pp,
                 "silent_error_decrease_ci_low_pp": silent_error_decrease["ci_low_pp"],
                 "silent_error_decrease_ci_high_pp": silent_error_decrease["ci_high_pp"],
-                "reviews_per_error_point": (review_increase["difference_pp"] / decrease_pp
-                                            if decrease_pp > 0 else None),
+                "reviews_per_error_point": compute_reviews_per_error_point(
+                    review_increase["difference_pp"], decrease_pp),
             })
     return cost_rows
 

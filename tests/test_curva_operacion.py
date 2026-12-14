@@ -280,6 +280,19 @@ def test_marginal_cost_segments_cubren_la_rejilla_en_tramos_de_0_5():
         assert end in operating_curve.AMBIGUITY_MARGINS
 
 
+def test_compute_reviews_per_error_point_a_mano():
+    assert operating_curve.compute_reviews_per_error_point(12.0, 4.0) == pytest.approx(3.0)
+
+
+def test_compute_reviews_per_error_point_frontera():
+    """Bajada 0 (o sin dato): no hay cociente; una bajada mínima ya lo da."""
+    assert operating_curve.compute_reviews_per_error_point(5.0, 0.0) is None
+    assert operating_curve.compute_reviews_per_error_point(5.0, -0.1) is None
+    assert operating_curve.compute_reviews_per_error_point(5.0, None) is None
+    assert operating_curve.compute_reviews_per_error_point(None, 1.0) is None
+    assert operating_curve.compute_reviews_per_error_point(1.0, 1e-9) == pytest.approx(1e9)
+
+
 def test_compute_marginal_costs_a_mano():
     """Tramo 0 → 0,5: la revisión sube 30 puntos y el error baja 10: 3 revisiones
     por punto de error quitado."""
