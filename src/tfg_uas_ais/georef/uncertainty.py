@@ -80,8 +80,10 @@ class GeorefErrorConfig:
     # despegó. En el lago de Constanza quien llama usa 1,5 m (supuesto nuestro:
     # despegue desde la orilla o un muelle, a poca altura sobre el agua).
     height_sigma_m: float = 4.0
-    # m, en cada eje (este y norte). Supuesto nuestro; falta comprobarlo con la
-    # ficha técnica del Mavic.
+    # m, en cada eje (este y norte). Supuesto nuestro, algo más prudente que los
+    # ±1,5 m que DJI indica para el Mavic 2 en vuelo estacionario con GPS
+    # (https://www.dji.com/mavic-2/specs). Esa cifra mide cuánto se mueve el UAS
+    # al mantenerse quieto, no el error absoluto de su posición.
     gps_sigma_per_axis_m: float = 2.0
     # Número de muestras por detección (decisión del autor). El coste por
     # detección se mide con un script de scripts/ para documentarlo (§4.4).
