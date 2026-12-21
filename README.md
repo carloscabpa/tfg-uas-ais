@@ -74,7 +74,8 @@ uv run streamlit run src/tfg_uas_ais/app/main.py
 ## Reproducir los resultados de la memoria
 
 > La numeración corresponde a la memoria de la tercera entrega (diciembre de
-> 2026)
+> 2026). Los experimentos se repetirán con los cambios del predepósito y esta
+> sección se actualizará.
 
 Cómo repetir las tablas de resultados de la memoria. Las órdenes se ejecutan
 desde la raíz del repositorio; SeaDronesSee y los pesos de YOLO son los de la
